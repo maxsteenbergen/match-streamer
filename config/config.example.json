@@ -76,15 +76,13 @@
       "enabled": true,
       "ingest": "rtmps://a.rtmps.youtube.com/live2",
       "keyEnv": "STREAM_KEY_YOUTUBE",
-      "keyFile": "/etc/aspasia/youtube.key",
       "restartCooldownSec": 300,
-      "_comment": "restartCooldownSec: YouTube Stream-now needs >=5 min between session restarts or it sticks on 'Preparing stream' (docs/04-venue-runbook.md §3)."
+      "_comment": "Key comes from keyEnv in the environment or secrets.env (optional keyFile path also supported). restartCooldownSec: YouTube Stream-now needs >=5 min between session restarts or it sticks on 'Preparing stream' (docs/04-venue-runbook.md §3)."
     },
     "twitch": {
       "enabled": true,
       "ingest": "rtmps://ingest.global-contribute.live-video.net/app",
-      "keyEnv": "STREAM_KEY_TWITCH",
-      "keyFile": "/etc/aspasia/twitch.key"
+      "keyEnv": "STREAM_KEY_TWITCH"
     }
   },
   "adapt": {

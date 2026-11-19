@@ -16,7 +16,7 @@
 //   node bin/score-service.js --config ../../config/config.mac.json
 //   node bin/score-service.js --source mock --delay 0
 
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
 import { Server, writeScoreTxt } from '../lib/server.js';
@@ -120,9 +120,25 @@ if (state.match.mode === 'mock' || state.match.mode === 'replay') {
 // Capture (--capture file): raw events + probes, JSONL
 // ---------------------------------------------------------------------------
 const captureFile = args.capture || null;
+// Size-capped capture: keep ONE previous generation (file.1); the current file
+// is rotated once it exceeds maxCaptureBytes. Bounds SD wear; a live match is
+// a few MB at most, so the cap only bites on long captures/mock runs.
+const MAX_CAPTURE_BYTES = 20 * 1024 * 1024;
+let captureRecords = 0;
+const rotateCapture = async () => {
+  try {
+    const s = await stat(captureFile);
+    if (s.size < MAX_CAPTURE_BYTES) return;
+    await rename(captureFile, `${captureFile}.1`);
+    logger.info(`capture rotated at ${s.size} bytes → ${captureFile}.1`);
+  } catch { /* stat fails = file absent; nothing to rotate */ }
+};
 const captureSink = async (rec) => {
   if (!captureFile) return;
-  try { await appendFile(captureFile, `${JSON.stringify(rec)}\n`); }
+  try {
+    if ((++captureRecords & 0x3ff) === 0) await rotateCapture(); // check size every 1024 records
+    await appendFile(captureFile, `${JSON.stringify(rec)}\n`);
+  }
   catch (e) { logger.error(`capture write failed: ${e.message}`); }
 };
 

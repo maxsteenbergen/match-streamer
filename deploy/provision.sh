@@ -39,7 +39,10 @@ echo "==> User & directories"
 id -u "$APP_USER" >/dev/null 2>&1 || useradd --system --home "$INSTALL_DIR" --shell /usr/sbin/nologin "$APP_USER"
 mkdir -p "$INSTALL_DIR" "$ETC_DIR" "$STATE_DIR" "$RUN_DIR" "$STATE_DIR/captures" /opt/aspasia/models
 cp -a "$REPO_DIR/apps" "$INSTALL_DIR/"
-cp -a "$REPO_DIR/deploy" "$INSTALL_DIR/"
+# Only deploy/scripts is needed at runtime (watchdog, camera setup, dry-run);
+# systemd units and the relay config are installed to /etc separately.
+mkdir -p "$INSTALL_DIR/deploy"
+cp -a "$REPO_DIR/deploy/scripts" "$INSTALL_DIR/deploy/"
 cp -a "$REPO_DIR/overlay" "$REPO_DIR/web" "$INSTALL_DIR/"
 # Only npm dependency of the whole project: `ws` (MIT) for the CDP connection
 (cd "$INSTALL_DIR/apps/overlay-renderer" && npm install --omit=dev)
@@ -50,10 +53,9 @@ curl -fsSL -o /opt/aspasia/models/std.rnnn https://raw.githubusercontent.com/gre
 echo "==> Config & secrets"
 [ -f "$ETC_DIR/config.json" ] || cp "$REPO_DIR/config/config.example.json" "$ETC_DIR/config.json"
 [ -f "$ETC_DIR/mediamtx.yml" ] || cp "$REPO_DIR/deploy/mediamtx.yml" "$ETC_DIR/mediamtx.yml"
-# Stream keys: root-owned files, never in config or logs.
+# Secrets (stream keys + ASPASIA_UI_PASSWORD): one root-owned file, never in
+# config or logs. KEY=value lines; see docs/04-venue-runbook.md step 4.
 touch "$ETC_DIR/secrets.env"; chmod 600 "$ETC_DIR/secrets.env"
-: > "$ETC_DIR/youtube.key"; chmod 600 "$ETC_DIR/youtube.key"; chown root:root "$ETC_DIR/youtube.key"
-: > "$ETC_DIR/twitch.key";  chmod 600 "$ETC_DIR/twitch.key"
 
 echo "==> systemd units"
 cp "$REPO_DIR"/deploy/systemd/*.service /etc/systemd/system/
@@ -77,4 +79,4 @@ systemctl enable aspasia-camera-setup.service 2>/dev/null || true
 
 echo "==> Read-only root / SD wear notes (manual, see docs/04-venue-runbook.md)"
 echo "Done. Edit $ETC_DIR/config.json (match URL, overlay delay, profile) and put"
-echo "stream keys in $ETC_DIR/youtube.key / twitch.key, then reboot."
+echo "stream keys + ASPASIA_UI_PASSWORD in $ETC_DIR/secrets.env, then reboot."

@@ -4,7 +4,7 @@
 
 import { createServer } from 'node:http';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
-import { dirname, join, normalize } from 'node:path';
+import { dirname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fetchProgramme, partitionProgramme } from './programme.js';
 import { mapLivescoreEvent } from './mapping/nevobo.js';
@@ -304,7 +304,11 @@ export class Server {
 
   async _static(res, path) {
     const safe = normalize(path);
-    if (!safe.startsWith(WEB_ROOT) && !safe.startsWith(OVERLAY_ROOT)) {
+    // Serve only from the configured roots: the pages' static dirs (web/,
+    // overlay/) plus the assets dir, wherever it is configured.
+    const assetsRoot = this.opts.assetsDir ? resolve(this.opts.assetsDir) : null;
+    if (!safe.startsWith(WEB_ROOT) && !safe.startsWith(OVERLAY_ROOT) &&
+        !(assetsRoot && safe.startsWith(assetsRoot))) {
       return this._json(res, { error: 'forbidden' }, 403);
     }
     try {
