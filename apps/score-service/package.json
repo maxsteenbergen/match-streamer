@@ -1,0 +1,12 @@
+{
+  "name": "aspasia-score-service",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Nevobo Mercure subscriber + match state + manual scoring + overlay backend",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node bin/score-service.js --config ../../config/config.example.json --source mock",
+    "test": "node --test ../../tests/"
+  }
+}

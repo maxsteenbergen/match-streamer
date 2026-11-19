@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Handmatige score</title>
+<style>
+  :root { --a:#c9b27c; --b:#7fa0b5; --bg:#14161f; --fg:#eef0f4; }
+  * { box-sizing:border-box; margin:0; font-family:system-ui,sans-serif; }
+  body { background:var(--bg); color:var(--fg); padding:14px; max-width:640px; margin:0 auto; }
+  h1 { font-size:18px; margin-bottom:4px; }
+  .sub { color:#9aa0b4; font-size:13px; margin-bottom:12px; }
+  .score-row { display:grid; grid-template-columns:1fr auto 1fr; align-items:center; gap:10px; margin-bottom:14px; }
+  .team-col { text-align:center; min-width:0; }
+  .tname { font-size:15px; font-weight:600; margin-bottom:6px; }
+  .score { font-size:56px; font-weight:800; font-variant-numeric:tabular-nums; text-align:center; }
+  .sets { text-align:center; color:#9aa0b4; }
+  .tcount { font-size:11px; margin-top:6px; }
+  .tool { background:#232736; color:var(--fg); border:1px solid #3a4054; border-radius:12px; padding:14px 0; font-size:16px; font-weight:600; cursor:pointer; transition:background .1s; }
+  .tool:active { background:#3a4054; }
+  .tool.active { outline:2px solid var(--fg); box-shadow:0 0 16px rgba(238,240,244,0.35); }
+  .mode { margin-top:14px; padding:10px; border-radius:12px; background:#232736; font-size:14px; }
+  .mode b#mode { color:var(--a); }
+  .err { color:#e5484d; font-size:13px; margin-top:8px; min-height:16px; }
+  .btn { width:100%; border:0; border-radius:14px; padding:16px 8px; color:#111; cursor:pointer; user-select:none; touch-action:manipulation; display:flex; flex-direction:column; align-items:center; gap:2px; transition:opacity .1s; }
+  .btn:active { opacity:.7; }
+  .bn { font-size:13px; font-weight:700; max-width:100%; text-align:center; word-break:break-word; line-height:1.2; }
+  .plus { font-size:34px; font-weight:800; line-height:1.1; }
+  .btn-a { background:#2563eb; } /* blue — team A (Aspasia, home venue) */
+  .btn-b { background:#eab308; } /* yellow — team B (the other team) */
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px; }
+  .grid3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; margin-bottom:10px; }
+  .tool:disabled, .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .tool:disabled:active, .btn:disabled:active { opacity: .45; }
+</style>
+</head>
+<body>
+  <h1>Handmatige score</h1>
+  <div class="sub" id="venue">–</div>
+  <button class="tool" id="mode-toggle" style="width:100%;margin-bottom:10px">Modus: Handmatig</button>
+  <div class="score-row">
+    <div class="team-col">
+      <div class="tname" id="name-a">–</div>
+      <div class="sets"><span id="sets-won-a">0</span><div class="tcount" id="to-count-a"></div></div>
+    </div>
+    <div class="score"><span id="cur-a">0</span> – <span id="cur-b">0</span></div>
+    <div class="team-col">
+      <div class="tname" id="name-b">–</div>
+      <div class="sets"><span id="sets-won-b">0</span><div class="tcount" id="to-count-b"></div></div>
+    </div>
+  </div>
+  <div class="grid2">
+    <button class="btn btn-a" id="plus-a"><span class="bn" id="bn-a">Team A</span><span class="plus">+1</span></button>
+    <button class="btn btn-b" id="plus-b"><span class="bn" id="bn-b">Team B</span><span class="plus">+1</span></button>
+  </div>
+  <button class="tool" id="undo" style="width:100%;margin-bottom:10px">↩ Undo</button>
+  <div class="grid2">
+    <button class="tool" id="serve-a">Opslag<br><span class="bn" id="bn-serve-a">–</span></button>
+    <button class="tool" id="serve-b">Opslag<br><span class="bn" id="bn-serve-b">–</span></button>
+  </div>
+  <div class="grid3">
+    <button class="tool" id="timeout-a">Time-out<br><span class="bn" id="bn-to-a">–</span></button>
+    <button class="tool" id="timeout-b">Time-out<br><span class="bn" id="bn-to-b">–</span></button>
+    <button class="tool" id="timeout-end">▶ Einde time-out</button>
+  </div>
+  <button class="tool" id="next-set" style="width:100%;margin-top:10px">Nieuwe set</button>
+  <button class="tool" id="reset" style="width:100%;margin-top:10px">Reset match</button>
+  <div class="mode">Modus: <b id="mode">?</b> &nbsp;·&nbsp; bron: <span id="src">?</span></div>
+  <div class="err" id="err"></div>
+  <div style="margin-top:14px"><a href="/" style="color:#9aa0b4; font-size:13px; text-decoration:none;">← Home / Admin</a></div>
+  <script>
+  (function() {
+    var $ = function(id) { return document.getElementById(id); };
+    var state = null;
+    var drivenByApiOverride = null; // null = follow server state
+
+    function drivenByApi() {
+      if (drivenByApiOverride !== null) return drivenByApiOverride;
+      var m = (state && state.match && state.match.mode) || 'none';
+      return m !== 'manual';
+    }
+
+    function xhr(method, url, body, cb) {
+      var x = new XMLHttpRequest();
+      x.open(method, url, true);
+      if (body) x.setRequestHeader('Content-Type', 'application/json');
+      x.onreadystatechange = function() {
+        if (x.readyState === 4) {
+          if (x.status >= 200 && x.status < 300) {
+            try { cb(null, JSON.parse(x.responseText)); }
+            catch(e) { cb(e, null); }
+          } else {
+            cb(new Error('HTTP ' + x.status), null);
+          }
+        }
+      };
+      x.send(body ? JSON.stringify(body) : null);
+    }
+
+    function render() {
+      if (!state) return;
+      var cur = (state.sets && state.sets.length > 0) ? state.sets[state.sets.length - 1] : { a: 0, b: 0 };
+      $('cur-a').textContent = cur.a;
+      $('cur-b').textContent = cur.b;
+      $('sets-won-a').textContent = (state.setsWon && state.setsWon.a) || 0;
+      $('sets-won-b').textContent = (state.setsWon && state.setsWon.b) || 0;
+      var nameA = (state.teams && state.teams.a && state.teams.a.name) || 'Team A';
+      var nameB = (state.teams && state.teams.b && state.teams.b.name) || 'Team B';
+      $('name-a').textContent = nameA;
+      $('name-b').textContent = nameB;
+      $('bn-a').textContent = nameA;
+      $('bn-b').textContent = nameB;
+      $('bn-serve-a').textContent = nameA;
+      $('bn-serve-b').textContent = nameB;
+      $('bn-to-a').textContent = nameA;
+      $('bn-to-b').textContent = nameB;
+      $('venue').textContent = (state.match && state.match.venue) || '';
+      $('mode').textContent = (state.match && state.match.mode) || '?';
+      $('src').textContent = (state.match && state.match.feedOk) ? 'live feed' : ((state.match && state.match.feedLastEventAt) ? 'laatste stand' : 'geen feed');
+      $('serve-a').classList.toggle('active', state.serving === 'a');
+      $('serve-b').classList.toggle('active', state.serving === 'b');
+      var to = (state.timeouts) || { a: 0, b: 0, active: null };
+      $('to-count-a').textContent = 'time-outs: ' + (to.a || 0);
+      $('to-count-b').textContent = 'time-outs: ' + (to.b || 0);
+      var active = to.active;
+      var apiDriven = drivenByApi();
+      // When driven by the API, all manual scoring buttons are disabled.
+      $('plus-a').disabled = apiDriven;
+      $('plus-b').disabled = apiDriven;
+      $('undo').disabled = apiDriven;
+      $('serve-a').disabled = apiDriven;
+      $('serve-b').disabled = apiDriven;
+      $('timeout-a').disabled = apiDriven || !!active;
+      $('timeout-b').disabled = apiDriven || !!active;
+      $('timeout-end').classList.toggle('active', !!active);
+      $('timeout-end').disabled = apiDriven || !active;
+      $('next-set').disabled = apiDriven;
+      $('reset').disabled = apiDriven;
+      $('mode-toggle').textContent = apiDriven ? 'Modus: API' : 'Modus: Handmatig';
+    }
+
+    function api(body) {
+      if (body.type === 'point') {
+        var cur = (state && state.sets && state.sets.length > 0) ? state.sets[state.sets.length - 1] : null;
+        if (cur) {
+          cur[body.team] = (cur[body.team] || 0) + 1;
+          $('cur-' + body.team).textContent = cur[body.team];
+        }
+      }
+      xhr('POST', '/api/manual', body, function(err, d) {
+        if (err) { $('err').textContent = 'Fout: ' + err.message; return; }
+        state = d;
+        $('err').textContent = '';
+        render();
+      });
+    }
+
+    function refresh() {
+      xhr('GET', '/api/state', null, function(err, d) {
+        if (err) { $('err').textContent = 'Geen verbinding: ' + err.message; return; }
+        state = d;
+        $('err').textContent = '';
+        render();
+      });
+      setTimeout(refresh, 1000);
+    }
+
+    $('plus-a').onclick = function() { api({ type: 'point', team: 'a' }); };
+    $('plus-b').onclick = function() { api({ type: 'point', team: 'b' }); };
+    $('undo').onclick = function() { api({ type: 'undo' }); };
+    $('serve-a').onclick = function() { api({ type: 'serve', team: 'a' }); };
+    $('serve-b').onclick = function() { api({ type: 'serve', team: 'b' }); };
+    $('timeout-a').onclick = function() { api({ type: 'timeout', team: 'a' }); };
+    $('timeout-b').onclick = function() { api({ type: 'timeout', team: 'b' }); };
+    $('timeout-end').onclick = function() { api({ type: 'timeout-end' }); };
+    $('next-set').onclick = function() { api({ type: 'next-set' }); };
+    $('reset').onclick = function() { if (confirm('Wedstrijd resetten?')) api({ type: 'reset' }); };
+    $('mode-toggle').onclick = function() { drivenByApiOverride = !drivenByApi(); render(); };
+    refresh();
+  })();
+  </script>
+</body>
+</html>

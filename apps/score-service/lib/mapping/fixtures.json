@@ -1,0 +1,45 @@
+{
+  "_comment": "Fixtures CAPTURED from the live API on 2026-11-12 (match regio-west/competitie-seniorencompetitie-1/regio-west-h3d-12/GH/1/1, AMVJ-Martinus HS 2 vs Aspasia HS 3) plus the documented CompetitieLivescore example from the OpenAPI spec. Replace with your own captures; only this file and mapping/nevobo.js encode schema assumptions.",
+  "livescoreEvent": {
+    "wedstrijdinstantie": "/competitie/wedstrijden/regio-west/3000-seniorencompetitie/regio-west-h2l-8/FB/1/1",
+    "stand": [2, 1],
+    "sets": [[25, 23], [13, 25], [25, 21], [3, 1]],
+    "updatedAt": "2026-11-12T19:01:22Z"
+  },
+  "wedstrijdMetadata": {
+    "uuid": "d63cdaae-bf89-4e93-bb52-dac088df1bdd",
+    "code": "H3D-GH",
+    "tijdstip": "2026-11-12T19:15:00+01:00",
+    "sporthal": "https://api.nevobo.nl/accommodatie/sporthallen/nieuwe-bankrashal-amstelveen",
+    "teams": [
+      "https://api.nevobo.nl/competitie/pouleindelingen/regio-west/competitie-seniorencompetitie-1/regio-west-h3d-12/g",
+      "https://api.nevobo.nl/competitie/pouleindelingen/regio-west/competitie-seniorencompetitie-1/regio-west-h3d-12/h"
+    ],
+    "status": { "waarde": "gepland", "omschrijving": "Gepland" },
+    "livescore": "https://api.nevobo.nl/competitie/wedstrijden/regio-west/competitie-seniorencompetitie-1/regio-west-h3d-12/GH/1/1/live"
+  },
+  "pouleindelingA": {
+    "poule": "/competitie/poules/regio-west/competitie-seniorencompetitie-1/regio-west-h3d-12",
+    "team": "/competitie/teams/ckl7m4b/heren/2",
+    "indelingsletter": "G",
+    "positie": 2,
+    "omschrijving": "AMVJ-Martinus HS 2"
+  },
+  "pouleindelingB": {
+    "poule": "/competitie/poules/regio-west/competitie-seniorencompetitie-1/regio-west-h3d-12",
+    "team": "/competitie/teams/ckl9s0b/heren/3",
+    "indelingsletter": "H",
+    "positie": 6,
+    "omschrijving": "Aspasia HS 3"
+  },
+  "team": {
+    "uuid": "5e8ebf29-66d8-4a8b-8811-264ad1032d5d",
+    "naam": "Aspasia HS 3",
+    "vereniging": "/relatiebeheer/verenigingen/ckl9s0b"
+  },
+  "sporthal": {
+    "naam": "Nieuwe Bankrashal",
+    "adres": { "straat": "Pandora", "huisnummer": 3, "postcode": "1183KK", "plaats": "Amstelveen" }
+  }
+}
+

@@ -1,0 +1,12 @@
+[Unit]
+Description=Aspasia watchdog (local-only health checks and recovery)
+After=aspasia-score.service aspasia-stream.service
+
+[Service]
+ExecStart=/opt/aspasia/deploy/scripts/watchdog.sh
+Restart=always
+RestartSec=30
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

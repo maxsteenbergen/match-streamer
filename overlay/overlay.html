@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1280">
+<title>Aspasia overlay</title>
+<link rel="stylesheet" href="/overlay/overlay.css">
+</head>
+<body>
+  <!-- Transparent 1280x720 stage. Rendered off-screen by Chromium and
+       composited over the camera by FFmpeg. Also previewable in a browser
+       (dark checker background is preview-only, enabled via ?preview). -->
+  <div id="stage" class="stage">
+    <div id="scoreboard" class="sb hidden">
+      <div class="team-row" id="row-a">
+        <div class="pts" id="pts-a">0</div>
+        <div class="ident">
+          <div class="tname" id="name-a">Team A</div>
+        </div>
+        <div class="serve" id="serve-a" title="Service"></div>
+        <div class="sets" id="sets-a"></div>
+      </div>
+      <div class="team-row" id="row-b">
+        <div class="pts" id="pts-b">0</div>
+        <div class="ident">
+          <div class="tname" id="name-b">Team B</div>
+        </div>
+        <div class="serve" id="serve-b" title="Service"></div>
+        <div class="sets" id="sets-b"></div>
+      </div>
+      <div id="timeout-banner" class="timeout-banner hidden"><span id="timeout-team"></span> time-out</div>
+    </div>
+    <!-- Club logo, top-right. Tries /assets/logo.svg then /assets/logo.png
+         (i.e. web/logo.svg or web/logo.png). Hidden when neither exists. -->
+    <img id="club-logo" class="club-logo" src="/assets/logo.svg" alt="">
+    <div id="ticker" class="ticker"><div id="ticker-track" class="ticker-track"></div></div>
+  </div>
+  <script src="/overlay/overlay.js"></script>
+</body>
+</html>

@@ -1,0 +1,174 @@
+/* Overlay design — pure CSS, easy to retheme. Stage is transparent for
+   compositing; ?preview adds a checkerboard so browsers can eyeball it.
+   Design intent: two team rows (pts box / team name / serve bar / set cols).
+   Serve bar carries a soft cyan glow. */
+
+:root {
+  --sb-bg: rgba(10, 11, 16, 0.72);
+  --sb-fg: #eef0f4;
+  --accent-a: #2563eb;   /* blue   — team A (Aspasia, home venue) */
+  --accent-b: #eab308;   /* yellow — team B (the other team) */
+  --cyan: #22d3ee;
+  --muted: rgba(238, 240, 244, 0.45);
+  --radius: 8px;
+  --font: "Liberation Sans", "DejaVu Sans", system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+.stage {
+  position: fixed;
+  inset: 0;
+  width: 1280px;
+  height: 720px;
+  font-family: var(--font);
+  color: var(--sb-fg);
+  overflow: hidden;
+  background: transparent;
+}
+
+body[data-preview="1"] .stage {
+  background:
+    repeating-conic-gradient(#1c1f2b 0% 25%, #232736 0% 50%) 0 0 / 48px 48px;
+}
+
+/* ---------- club logo (top-right) ---------- */
+.club-logo {
+  position: absolute;
+  top: 24px;
+  right: 24px;
+  height: var(--logo-h, 52px);
+  max-width: 220px;
+  object-fit: contain;
+  object-position: top right;
+  /* subtle shadow keeps dark/white marks readable over any court footage */
+  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.45));
+  transition: opacity 0.4s ease;
+}
+.hidden { display: none !important; }
+/* ---------- scoreboard ---------- */
+.sb {
+  position: absolute;
+  top: 24px;
+  left: 24px;
+  /* Scale knob: 620px design width × --sb-scale. Set via ?scale=0.6 in the
+     overlay URL (0.75 default keeps the block modest over the video). */
+  transform: scale(var(--sb-scale, 0.75));
+  transform-origin: top left;
+  width: 620px;
+  border-radius: var(--radius);
+  background: var(--sb-bg);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+  transition: opacity 0.4s ease;
+}
+
+/* One row per team. Top row = team A, bottom = team B. */
+.team-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+}
+.team-row + .team-row { border-top: 1px solid rgba(238, 240, 244, 0.12); }
+
+/* Team points box, far left of the row: shows SETS WON (big number). */
+.pts {
+  width: 40px; height: 40px;
+  border-radius: 8px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 20px; font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: rgba(37, 99, 235, 0.16);
+  border: 1px solid rgba(37, 99, 235, 0.55);
+}
+.team-row.team-b .pts { background: rgba(238, 240, 244, 0.06); border-color: rgba(238, 240, 244, 0.28); }
+
+.ident { flex: 1; display: flex; align-items: center; min-width: 0; }
+.tname {
+  font-size: 20px; font-weight: 700;
+  color: var(--sb-fg);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* Set score columns (score WITHIN a set), right side of the row. */
+.sets { display: flex; gap: 5px; align-items: center; flex: none; }
+.setcol {
+  min-width: 40px;
+  text-align: center;
+  font-size: 18px; font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--sb-fg);
+  padding: 5px 2px;
+  border-radius: 6px;
+}
+.setcol.won { color: var(--cyan); }
+.setcol.current { font-weight: 700; }        /* ONLY the current set is bold */
+.setcol.notstarted { color: var(--muted); }  /* set has not begun yet */
+
+/* Cyan vertical serve bar, just left of the set columns. */
+.serve {
+  width: 4px; align-self: stretch;
+  background: rgba(238, 240, 244, 0.12);
+  border-radius: 3px;
+  flex: none;
+}
+.serve.on { background: var(--cyan); box-shadow: 0 0 12px rgba(34, 211, 238, 0.9); }
+
+/* Very quiet cue on a new point: brief dip in opacity, no scaling. */
+#pts-a.flash, #pts-b.flash { animation: flash 0.6s ease; }
+@keyframes flash {
+  0% { opacity: 0.55; }
+  100% { opacity: 1; }
+}
+
+/* ---------- timeout ---------- */
+.timeout-banner {
+  margin: 0 20px 10px;
+  padding: 5px 12px;
+  border-left: 3px solid var(--accent-a);
+  background: rgba(238, 240, 244, 0.06);
+  font-weight: 600;
+  font-size: 15px;
+  text-align: left;
+}
+
+/* ---------- bottom news ticker ---------- */
+.ticker {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 26px;
+  background: rgba(10, 11, 16, 0.92);
+  border-top: 1px solid rgba(238, 240, 244, 0.14);
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  z-index: 7;
+}
+.ticker-track {
+  display: flex;
+  flex: none;             /* never shrink: width must be the content width */
+  width: max-content;     /* translateX(-50%) = exactly one loop half */
+  white-space: nowrap;
+  will-change: transform;
+  animation: ticker-scroll 45s linear infinite; /* duration overridden inline */
+}
+.ticker-seq { display: inline-flex; align-items: baseline; }
+.ticker-copy {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  padding-right: 48px;
+}
+.ticker-copy span { white-space: nowrap; }
+.tk-team { font-weight: 700; font-size: 15px; color: var(--sb-fg); text-transform: uppercase; }
+.tk-score { font-weight: 400; font-size: 13px; color: var(--muted); }
+.tk-set { font-weight: 600; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; margin-right: 10px; }
+.tk-final { font-weight: 700; font-size: 18px; color: var(--sb-fg); font-variant-numeric: tabular-nums; }
+@keyframes ticker-scroll {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}

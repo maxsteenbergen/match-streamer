@@ -1,0 +1,233 @@
+// FFmpeg command builder. One decode, one composite, one encode — always.
+//
+// Profiles (video 720p30 CBR, 2s GOP):
+//   emergency   1500 kbps  — last resort on a bad venue link
+//   low         2500 kbps  — weak Wi-Fi
+//   balanced    3500 kbps  — default fallback step
+//   high        4500 kbps  — default; suits Twitch (<=6000) and YouTube (3–8 Mbps rec)
+//   max-quality 6000 kbps  — wired venues only for dual streaming
+//
+// Encoders: libx264 (software), h264_v4l2m2m (Pi 4 HW — note: Pi 5 has NO HW
+// H.264 encoder), h264_vaapi (x86/Intel). All configurable via config.json.
+//
+// Capture inputs (config.input.mode):
+//   v4l2         Linux: /dev/video… (+ separate ALSA audio input)
+//   avfoundation macOS: FaceTime camera (+ optional its microphone, one input)
+//   file / lavfi-test  test sources (no camera needed)
+
+export const PROFILES = {
+  emergency:  { videoKbps: 1500 },
+  low:        { videoKbps: 2500 },
+  balanced:   { videoKbps: 3500 },
+  high:       { videoKbps: 4500 },
+  'max-quality': { videoKbps: 6000 },
+};
+
+export const OUTPUT_W = 1280;
+export const OUTPUT_H = 720;
+export const FPS = 30;
+export const GOP = FPS * 2; // 2 s keyframe interval — fits Twitch + YouTube
+
+/**
+ * Build encoder argv.
+ * opts: {
+ *   profile: 'high',
+ *   encoder: {type:'libx264', preset:'veryfast'} | {type:'h264_v4l2m2m'} | {type:'h264_vaapi', device:'...'},
+ *   input: {mode:'v4l2'|'avfoundation', device, width, height, fps, format}
+ *        | {mode:'file', path} | {mode:'lavfi-test'},
+ *   audio: {enabled, device, sampleRate, channels, denoiser, rnnoiseModel},
+ *          // For avfoundation, set audio.device = 'same' to capture the
+ *          // camera mic in the SAME avfoundation input (best A/V sync), or
+ *          // another numeric device index for a separate input.
+ *          // When disabled/unconfigured, a silent AAC track is emitted anyway
+ *          // (YouTube Stream-now refuses to go live without an audio track).
+ *   overlay: {mode:'pipe', fd} | {mode:'drawtext', textFile} | {mode:'none'},
+ *   output: {mode:'single'|'relay', url} | {mode:'tee', urls:[…]},
+ *   progressFd: number,
+ * }
+ */
+export function buildEncoderArgs(opts) {
+  const profile = PROFILES[opts.profile] || PROFILES.high;
+  const args = [];
+  const i = opts.input;
+  const audio = opts.audio || { enabled: true };
+
+  // ---- inputs; track indices for mapping ----
+  let audioIndex = null;   // input index holding audio, or null
+  let overlayIndex = 1;    // overlay pipe input index (adjusted below)
+
+  if (i.mode === 'v4l2') {
+    args.push(
+      '-f', 'v4l2',
+      '-framerate', String(i.fps || FPS),
+      '-video_size', `${i.width}x${i.height}`,
+      ...(i.format ? ['-input_format', i.format] : []),
+      '-use_wallclock_as_timestamps', '1',
+      '-thread_queue_size', '1024',
+      '-i', i.device,
+    );
+  } else if (i.mode === 'avfoundation') {
+    // macOS: FaceTime camera etc. `device` is "<videoIdx>:<audioIdx>" (e.g.
+    // "0:0"), just "<videoIdx>", or "<videoIdx>:none". Same-input audio = best
+    // A/V sync. NOTE: capture_cursor/capture_mouse were removed in ffmpeg 7+.
+    args.push(
+      '-f', 'avfoundation',
+      '-framerate', String(i.fps || FPS),
+      '-video_size', `${i.width}x${i.height}`,
+      ...(i.format ? ['-pixel_format', i.format] : []),
+      '-thread_queue_size', '1024',
+      '-i', i.device,
+    );
+    if (audio.enabled !== false && audio.device === 'same') {
+      const idx = i.device.split(':');
+      if (idx.length < 2) throw new Error("avfoundation: audio.device='same' needs input.device '<videoIdx>:<audioIdx>' (e.g. '0:0')");
+      audioIndex = 0;
+    } else if (audio.enabled !== false && audio.device) {
+      args.push(
+        '-f', 'avfoundation',
+        '-thread_queue_size', '1024',
+        '-i', audio.device, // numeric audio device index, e.g. '1'
+      );
+      audioIndex = 1;
+      overlayIndex = 2;
+    }
+  } else if (i.mode === 'file') {
+    args.push('-re', '-stream_loop', '-1', '-i', i.path);
+  } else if (i.mode === 'lavfi-test') {
+    args.push('-re', '-f', 'lavfi', '-i', `testsrc2=size=${OUTPUT_W}x${OUTPUT_H}:rate=${FPS}`);
+  } else throw new Error(`unknown input mode ${i.mode}`);
+
+  // (v4l2 path: separate ALSA audio input, when configured)
+  if (i.mode === 'v4l2' && audio.enabled !== false && audio.device) {
+    args.push(
+      '-f', 'alsa',
+      '-ar', String(audio.sampleRate || 48000),
+      '-ac', String(audio.channels || 2),
+      '-use_wallclock_as_timestamps', '1',
+      '-thread_queue_size', '1024',
+      '-i', audio.device,
+    );
+    audioIndex = 1;
+    overlayIndex = 2;
+  }
+
+  // ---- overlay input + video filter chain ----
+  let vchain;
+  if (opts.overlay?.mode === 'pipe') {
+    args.push(
+      '-f', 'image2pipe',
+      '-framerate', String(opts.overlay.fps || 5),
+      // PNG frame-threading in ffmpeg 9 fails to report decoder progress →
+      // the filtergraph stalls on the overlay input. Single-threaded decode
+      // of the (small, static) overlay frames costs nothing and fixes it.
+      '-threads', '1',
+      '-i', `pipe:${opts.overlay.fd}`,
+    );
+    vchain = `[0:v]scale=${OUTPUT_W}:${OUTPUT_H}:flags=bicubic,setsar=1[base];` +
+      `[${overlayIndex}:v]scale=${OUTPUT_W}:${OUTPUT_H},format=rgba[ov];` +
+      `[base][ov]overlay=0:0:format=auto,format=yuv420p[v]`;
+  } else if (opts.overlay?.mode === 'drawtext') {
+    vchain = `[0:v]scale=${OUTPUT_W}:${OUTPUT_H}:flags=bicubic,setsar=1,` +
+      `drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:textfile=${opts.overlay.textFile}` +
+      ':reload=1:fontcolor=white:fontsize=34:box=1:boxcolor=black@0.75:boxborderw=18:x=(w-text_w)/2:y=24,format=yuv420p[v]';
+  } else {
+    vchain = `[0:v]scale=${OUTPUT_W}:${OUTPUT_H}:flags=bicubic,setsar=1,format=yuv420p[v]`;
+  }
+
+  // ---- encode (once) ----
+  const hasAudio = audioIndex !== null;
+
+  // ---- audio: real input, silent AAC track (default), or none ----
+  // No real audio input → emit a SILENT AAC track. YouTube's Stream-now
+  // ingest will not auto-start a broadcast without an audio track (verified
+  // 2026-11-14). The silence is generated as a filter_complex SOURCE
+  // (anullsrc filter), NOT as a separate `-re` lavfi input: the paced extra
+  // input throttles the demux pipeline against the overlay PNG pipe and
+  // collapses the filtergraph to ~2 unique fps (dup_frames ~29/s → choppy).
+  // As a filter source, silence is generated on demand, in pts sync.
+  let silentIndex = null;
+  const wantSilent = !hasAudio && audio.silent !== false;
+  let audioChain = '';
+  if (hasAudio) {
+    const denoise = audio?.denoiser === 'arnndn'
+      ? `arnndn=m=${JSON.stringify(audio.rnnoiseModel || '/opt/aspasia/models/std.rnnn')}`
+      : audio?.denoiser === 'none' ? 'anull' : 'afftdn=nr=12:nf=-28';
+    const achain = `${denoise},acompressor=threshold=0.2:ratio=3:attack=12:release=180,alimiter=limit=0.95,aresample=44100:async=1[a]`;
+    audioChain = `;${achain}`;
+  } else if (wantSilent) {
+    audioChain = ';anullsrc=r=44100:cl=stereo[a]';
+  }
+  args.push('-filter_complex', `${vchain}${audioChain}`);
+
+  const maps = ['-map', '[v]'];
+  if (hasAudio) maps.push('-map', `${audioIndex}:a`);
+  else if (wantSilent) maps.push('-map', '[a]');
+  args.push(...maps);
+  encodeVideo(args, opts.encoder, profile.videoKbps, opts.overlay && opts.overlay.mode && opts.overlay.mode !== 'none' ? null : undefined);
+  if (hasAudio || wantSilent) {
+    args.push('-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
+  }
+
+  args.push(
+    '-flags', '+global_header',
+    '-fflags', '+flush_packets',
+  );
+
+  // ---- progress for the supervisor (global option, before output) ----
+  if (opts.progressFd != null) args.push('-progress', `pipe:${opts.progressFd}`, '-nostats');
+  args.push('-loglevel', 'warning', '-hide_banner', '-y');
+
+  // ---- output ----
+  if (opts.output.mode === 'single' || opts.output.mode === 'relay') {
+    args.push('-f', 'flv', opts.output.url);
+  } else if (opts.output.mode === 'tee') {
+    // tee muxer: one -f tee, then all slave specs (per-spec flv opts)
+    const specs = opts.output.urls
+      .map((u) => `[f=flv:onfail=ignore]${u}`)
+      .join('');
+    args.push('-f', 'tee', specs);
+  } else throw new Error(`unknown output mode ${opts.output.mode}`);
+  return args;
+}
+
+function encodeVideo(args, encoder, kbps, tuneOverride) {
+  const type = encoder?.type || 'libx264';
+  const common = [
+    '-r', String(FPS),
+    '-g', String(GOP), '-keyint_min', String(GOP), '-sc_threshold', '0',
+    '-b:v', `${kbps}k`, '-maxrate', `${kbps}k`, '-bufsize', `${kbps * 2}k`,
+  ];
+  if (type === 'libx264') {
+    // tuneOverride: null = explicitly no tune (overlay streams — `-tune film`
+    // makes YouTube's Stream-now transcoder stutter with the scoreboard
+    // compositing; verified 2026-11-14). undefined = fall back to config/`film`.
+    const tune = tuneOverride === undefined ? (encoder?.tune || 'film') : tuneOverride;
+    args.push('-c:v', 'libx264',
+      '-preset', encoder?.preset || 'veryfast',
+      // NOTE: no nal-hrd=cbr here (filler-padded CBR stutters on YouTube with
+      // mostly-static content; plain constrained VBR was smooth).
+      ...(tune ? ['-tune', tune] : []),
+      '-profile:v', 'high', '-level', '3.1',
+      '-pix_fmt', 'yuv420p',
+      ...common);
+  } else if (type === 'h264_v4l2m2m') {
+    args.push('-c:v', 'h264_v4l2m2m', '-num_output_buffers', '16', '-num_capture_buffers', '16', ...common);
+  } else if (type === 'h264_vaapi') {
+    args.push('-vaapi_device', encoder?.device || '/dev/dri/renderD128',
+      '-c:v', 'h264_vaapi', '-rc_mode', 'CBR', ...common);
+  } else throw new Error(`unknown encoder ${type}`);
+}
+
+/** Args for a remux pusher: pull from local relay, copy codecs, push to ingest. */
+export function buildPusherArgs({ relayUrl, destUrl, progressFd }) {
+  const args = [
+    '-loglevel', 'warning', '-hide_banner',
+    '-rw_timeout', '10000000',          // 10 s — detects stalls on flaky links
+    '-i', relayUrl,
+    '-c', 'copy',
+    '-f', 'flv',
+    destUrl,
+  ];
+  if (progressFd != null) args.push('-progress', `pipe:${progressFd}`, '-nostats');
+  return args;
+}

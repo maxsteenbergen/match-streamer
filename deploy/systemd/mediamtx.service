@@ -1,0 +1,16 @@
+[Unit]
+Description=MediaMTX local relay (localhost RTMP hub)
+After=network.target
+
+[Service]
+User=aspasia
+ExecStart=/opt/mediamtx/mediamtx /etc/aspasia/mediamtx.yml
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

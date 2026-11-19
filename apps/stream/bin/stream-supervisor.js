@@ -1,0 +1,515 @@
+#!/usr/bin/env node
+// stream-supervisor — owns the single encode and all distribution.
+//
+// Architecture:
+//   encoder (ffmpeg, one pass) ──flv──▶ MediaMTX (localhost) ──┬─ pusher ffmpeg -c copy → YouTube
+//                                                             └─ pusher ffmpeg -c copy → Twitch
+//  - Each pusher restarts independently with backoff; a destination that keeps
+//    failing is SHED (dropped, retried after cooldown) without touching the rest.
+//  - Link health is measured from the streams themselves (encoder `-progress`:
+//    speed / dropped frames; pusher stalls + reconnect counts). No speed-test.
+//  - Sustained congestion → profile step-down (restart encoder at lower
+//    bitrate). Stability with headroom → step-up. Hysteresis on both.
+//  - Writes /run/aspasia/stream-status.json for the local status page.
+//
+// Zero dependencies. Node >= 18.
+
+import { spawn } from 'node:child_process';
+import net from 'node:net';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { backoffMs } from '../../score-service/lib/util.js';
+import { buildEncoderArgs, buildPusherArgs, PROFILES } from '../lib/profiles.js';
+import { setLogLevel, logger } from '../../score-service/lib/logger.js';
+
+const _parsed = parseArgs({
+  args: process.argv.slice(2),
+  options: {
+    config: { type: 'string' },
+    'log-level': { type: 'string', default: 'info' },
+    'dry-run': { type: 'string' },
+  },
+});
+const args = _parsed.values;
+setLogLevel(args['log-level']);
+
+let cfg = await readConfig(args.config);
+const runDir = cfg.runDir || '/run/aspasia';
+
+// Secrets: cfg.secretsFile, else .env / secrets.env next to the config or cwd.
+const secrets = {};
+{
+  const here = args.config ? dirname(resolve(args.config)) : process.cwd();
+  const candidates = cfg.secretsFile
+    ? [cfg.secretsFile]
+    : [join(here, '.env'), join(here, 'secrets.env'), '.env', 'secrets.env'];
+  for (const p of candidates) {
+    if (loadSecretsFile(p)) { logger.info(`secrets: loaded ${p}`); break; }
+  }
+}
+
+// Redact stream keys from ALL supervisor output: ffmpeg prints the full ingest
+// URL (key included) when a connection fails, and its stderr is inherited into
+// the same file. Keys must never land in logs.
+const secretStrings = [
+  ...Object.entries(secrets).filter(([k]) => k.startsWith('STREAM_KEY_')).map(([, v]) => v),
+  ...Object.entries(process.env).filter(([k, v]) => k.startsWith('STREAM_KEY_') && v).map(([, v]) => v),
+].filter((v) => v && v.length >= 8);
+for (const stream of [process.stdout, process.stderr]) {
+  const orig = stream.write.bind(stream);
+  stream.write = (chunk, ...rest) => {
+    let s = typeof chunk === 'string' ? chunk : chunk.toString();
+    for (const k of secretStrings) s = s.split(k).join('<redacted>');
+    return orig(s, ...rest);
+  };
+}
+
+// ---------------- state ----------------
+const state = {
+  profile: cfg.stream?.startProfile || 'high',
+  destinations: {},      // name -> {state, detail, attempts, shedUntil}
+  encoder: null,
+  startedAt: Date.now(),
+};
+let encoderProc = null;
+let encoderProgress = { speed: 1, fps: 0, bitrateKbps: 0, dropped: 0, dupFrames: 0, outTimeSec: 0 };
+let dropBase = 0;
+let congestionWindow = [];
+let stableWindow = [];
+let stepDowns = 0;
+
+const ORDER = ['high', 'balanced', 'low', 'emergency'];
+
+async function readConfig(path) {
+  if (!path) {
+    return {
+      input: { mode: 'lavfi-test' },
+      audio: { enabled: true, device: null, denoiser: 'afftdn' },
+      encoder: { type: 'libx264', preset: 'veryfast' },
+      overlay: { mode: 'none' },
+      output: { mode: 'single', url: 'rtmp://127.0.0.1:8000/aspasia/live' },
+      destinations: {},
+    };
+  }
+  return JSON.parse(await readFile(path, 'utf8'));
+}
+
+function streamKey(envName, file) {
+  // Secrets come from env, a .env-style file (runbook format: KEY=value),
+  // or a bare key file — never from config, never logged.
+  if (process.env[envName]) return process.env[envName].trim();
+  if (secrets[envName]) return secrets[envName];
+  if (file) {
+    try { return readFileSync(file, 'utf8').trim(); } catch { /* below */ }
+  }
+  return null;
+}
+
+/** Parse a .env-style secrets file (KEY=value lines; quotes tolerated). */
+function loadSecretsFile(path) {
+  let text;
+  try { text = readFileSync(path, 'utf8'); } catch { return false; }
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
+    if (!m) continue;
+    const val = m[2].replace(/^["']|["']$/g, '');
+    if (val) secrets[m[1]] = val;
+  }
+  return true;
+}
+
+// ---------------- status ----------------
+async function writeStatus() {
+  const obj = {
+    at: new Date().toISOString(),
+    profile: state.profile,
+    bitrateKbps: PROFILES[state.profile]?.videoKbps,
+    encoder: {
+      ok: !!encoderProc,
+      state: encoderProc ? 'running' : 'stopped',
+      speed: Number(encoderProgress.speed.toFixed(2)),
+      fps: encoderProgress.fps,
+      dropped: encoderProgress.dropped,
+      dupFrames: encoderProgress.dupFrames,
+      bitrateKbps: encoderProgress.bitrateKbps,
+    },
+    destinations: Object.fromEntries(Object.entries(state.destinations).map(([k, v]) => [k, {
+      ok: v.state === 'live' || v.state === 'pushing',
+      state: v.state, detail: v.detail, attempts: v.attempts,
+    }])),
+    stepDowns,
+  };
+  try {
+    await mkdir(runDir, { recursive: true });
+    await writeFile(`${runDir}/stream-status.json`, JSON.stringify(obj, null, 2));
+  } catch (e) {
+    logger.warn(`cannot write stream-status.json: ${e.message}`);
+  }
+}
+
+// ---------------- overlay renderer (optional, owns the frame pipe) ----------------
+let rendererProc = null;
+let rendererRestarting = false;
+let rendererReady = false;
+
+function waitForFirstFrame(stream, timeoutMs) {
+  return new Promise((resolve) => {
+    if (!stream) return resolve(false);
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; clearTimeout(t); stream.removeListener('data', onData); stream.removeListener('end', onEnd); resolve(v); };
+    const t = setTimeout(() => finish(false), timeoutMs);
+    const onData = () => finish(true);
+    const onEnd = () => finish(false);
+    stream.on('data', onData);
+    stream.on('end', onEnd);
+  });
+}
+
+function startRenderer() {
+  if (!cfg.overlayRenderer || cfg.overlayRenderer.mode === 'none') return null;
+  const script = new URL('../../overlay-renderer/bin/overlay-renderer.js', import.meta.url).pathname;
+  const args = [
+    script,
+    '--url', cfg.overlayRenderer.url || 'http://127.0.0.1:8080/overlay?delay=15&static=1',
+    '--fps', String(cfg.overlayRenderer.fps || 5),
+  ];
+  if (cfg.overlayRenderer.chromiumBin) args.push('--chromium-bin', cfg.overlayRenderer.chromiumBin);
+  logger.info(`starting overlay renderer (${cfg.overlayRenderer.chromiumBin || 'chromium'})`);
+  rendererReady = false;
+  rendererProc = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'inherit'] });
+  rendererProc.on('error', (err) => logger.error(`renderer spawn failed: ${err.message}`));
+  rendererProc.on('exit', (code) => {
+    logger.warn(`overlay renderer exited (${code}) — restarting it and the encoder`);
+    rendererProc = null;
+    if (!stopping && !rendererRestarting) {
+      rendererRestarting = true;
+      setTimeout(() => {
+        rendererRestarting = false;
+        stopEncoder(); // encoder's overlay pipe got EOF; restart to reconnect
+      }, 1000);
+    }
+  });
+  return rendererProc;
+}
+
+function stopRenderer() {
+  if (rendererProc) { const p = rendererProc; rendererProc = null; p.kill('SIGTERM'); }
+}
+
+// ---------------- encoder ----------------
+async function startEncoder() {
+  const profile = state.profile;
+  const dests = enabledDestinations();
+  let output;
+  if (!dests.length) {
+    // No destinations: local sink only (home test / dry run).
+    output = cfg.output?.url
+      ? { mode: 'single', url: cfg.output.url }
+      : { mode: 'relay', url: cfg.relay?.url || 'rtmp://127.0.0.1:8000/aspasia/live' };
+  } else {
+    output = { mode: cfg.output?.mode || 'relay', ...outputArgs() };
+  }
+
+  // Overlay: renderer owns fd 3 (PNG frames); progress goes to fd 4.
+  const overlay = cfg.overlayRenderer && cfg.overlayRenderer.mode !== 'none'
+    ? { mode: 'pipe', fd: 3, fps: cfg.overlayRenderer.fps || 5 }
+    : (cfg.overlay || { mode: 'none' });
+  const progressFd = overlay.mode === 'pipe' ? 4 : 3;
+  if (overlay.mode === 'pipe') {
+    if (!rendererProc) startRenderer(); // first, so its stdout can feed fd 3
+    // Wait for the renderer's first frame before spawning ffmpeg so the
+    // image2pipe overlay input has data when the complex filtergraph binds
+    // (cold start race → "Error binding filtergraph inputs" → ffmpeg exits).
+    rendererReady = await waitForFirstFrame(rendererProc?.stdout, 15000);
+    if (!rendererReady) {
+      logger.warn('overlay renderer produced no frame within 15s — retrying');
+      // Don't idle forever: retry. If the renderer is wedged (EPIPE-muted),
+      // the exit handler / renderer restart will eventually replace it.
+      setTimeout(() => startEncoder().catch(() => {}), 5000);
+      return;
+    }
+  } else {
+    rendererReady = true;
+  }
+
+  const encArgs = buildEncoderArgs({
+    profile,
+    encoder: cfg.encoder,
+    input: cfg.input,
+    audio: cfg.audio,
+    overlay,
+    output,
+    progressFd,
+  });
+
+  logger.info(`starting encoder: profile=${profile} → ${dests.map((d) => d.name).join(', ') || 'local sink'}`);
+  // fd 0-2 = std; fd 3 = PNG frames (renderer stdout) when pipe overlay;
+  // fd 4 = progress pipe. ffmpeg gets `-progress pipe:<progressFd>`.
+  const stdio = overlay.mode === 'pipe'
+    ? ['ignore', 'ignore', 'inherit', 'pipe', 'pipe']
+    : ['ignore', 'ignore', 'inherit', 'pipe'];
+  if (overlay.mode === 'pipe' && rendererProc) stdio[3] = rendererProc.stdout; // fd3 = frames from renderer
+  encoderProc = spawn('ffmpeg', encArgs, { stdio });
+  encoderProgress = { speed: 1, fps: 0, bitrateKbps: 0, dropped: 0, dupFrames: 0, outTimeSec: 0 };
+  dropBase = 0;
+
+  let pbuf = '';
+  const progressStream = encoderProc.stdio[progressFd];
+  if (progressStream) {
+    progressStream.on('data', (d) => {
+      pbuf += d;
+      let i;
+      while ((i = pbuf.indexOf('\n')) >= 0) {
+        const line = pbuf.slice(0, i).trim(); pbuf = pbuf.slice(i + 1);
+        const [k, v] = line.split('=');
+        if (!k) continue;
+        if (k === 'speed') encoderProgress.speed = parseFloat(v) || 0;
+        if (k === 'fps') encoderProgress.fps = parseFloat(v) || 0;
+        if (k === 'bitrate') encoderProgress.bitrateKbps = Math.round((parseFloat(v) || 0) * 1000);
+        if (k === 'drop_frames') encoderProgress.dropped = parseInt(v, 10) || 0;
+        if (k === 'dup_frames') encoderProgress.dupFrames = parseInt(v, 10) || 0;
+        if (k === 'out_time_us') encoderProgress.outTimeSec = (parseInt(v, 10) || 0) / 1e6;
+      }
+    });
+  }
+
+  encoderProc.on('error', (err) => {
+    logger.error(`encoder spawn failed: ${err.message}`);
+    encoderProc = null;
+    if (!stopping) setTimeout(startEncoder, 5000);
+  });
+  encoderProc.on('exit', (code, signal) => {
+    logger.warn(`encoder exited (code=${code} signal=${signal})`);
+    encoderProc = null;
+    if (!stopping) {
+      // The renderer's stdout pipe broke with the encoder (EPIPE mutes it) —
+      // restart the renderer too so the next attempt gets frames.
+      stopRenderer();
+      setTimeout(() => startEncoder().catch(() => {}), 2000); // auto-recover
+    }
+    writeStatus();
+  });
+  writeStatus();
+}
+
+function stopEncoder() {
+  if (encoderProc) { const p = encoderProc; encoderProc = null; p.kill('SIGTERM'); }
+}
+
+function stopAll() {
+  stopEncoder();
+  stopRenderer();
+}
+
+// ---------------- destinations ----------------
+function enabledDestinations() {
+  return Object.entries(cfg.destinations || {})
+    .filter(([, d]) => d.enabled !== false)
+    .map(([name, d]) => ({ name, ...d }));
+}
+
+function outputArgs() {
+  if ((cfg.output?.mode || 'relay') === 'single') {
+    const d = enabledDestinations()[0];
+    if (!d) throw new Error('no destination enabled');
+    return { url: destUrl(d) };
+  }
+  return { url: cfg.relay?.url || 'rtmp://127.0.0.1:8000/aspasia/live' };
+}
+
+function destUrl(d) {
+  const key = streamKey(d.keyEnv || `STREAM_KEY_${d.name.toUpperCase()}`, d.keyFile);
+  if (!key) {
+    logger.error(`stream key for ${d.name} missing (env ${d.keyEnv} or file ${d.keyFile})`);
+    return null;
+  }
+  return `${d.ingest.replace(/\/$/, '')}/${key}`;
+}
+
+class Pusher {
+  constructor(dest) {
+    this.dest = dest;
+    this.proc = null;
+    this.attempts = 0;
+    this.stateName = 'init';
+    this.detail = '';
+    this.shedUntil = 0;
+    this.stopped = false;
+  }
+
+  set(st, detail = '') {
+    this.stateName = st; this.detail = detail;
+    state.destinations[this.dest.name] = this;
+    writeStatus();
+  }
+
+  start() {
+    if (this.stopped) return;
+    const url = destUrl(this.dest);
+    if (!url) { this.set('no-key', 'stream key missing'); scheduleRetry(this, 60000); return; }
+    if (Date.now() < this.shedUntil) { this.set('shed', 'cooldown'); scheduleRetry(this, Math.max(1000, this.shedUntil - Date.now())); return; }
+
+    this.attempts++;
+    this.set('connecting', `attempt ${this.attempts}`);
+    const pullUrl = cfg.relay?.url || 'rtmp://127.0.0.1:8000/aspasia/live';
+    this.proc = spawn('ffmpeg', buildPusherArgs({
+      relayUrl: pullUrl, destUrl: url, progressFd: 4,
+    }), { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] }); // fd4 = progress
+
+    let errbuf = '';
+    this.proc.stderr.on('data', (d) => {
+      errbuf = (errbuf + d).slice(-4000);
+      if (/Connection refused|Connection timed out|Failed to update|Error|error/i.test(d.toString())) {
+        this.detail = d.toString().trim().slice(0, 160);
+      }
+    });
+    // progress fd4: a pusher that falls behind reports speed < 1
+    let pbuf = '';
+    this.proc.stdio[3]?.on('data', (d) => {
+      pbuf += d;
+      let i;
+      while ((i = pbuf.indexOf('\n')) >= 0) {
+        const line = pbuf.slice(0, i).trim(); pbuf = pbuf.slice(i + 1);
+        const [k, v] = line.split('=');
+        if (k === 'speed') this.speed = parseFloat(v) || 0;
+      }
+    });
+
+    this.proc.on('error', (err) => {
+      this.proc = null;
+      this.set('error', `spawn failed: ${err.message}`);
+      scheduleRetry(this, backoffMs(Math.min(this.attempts, 6), 3000, 60000));
+    });
+    this.proc.on('exit', () => {
+      this.proc = null;
+      if (this.stopped) return;
+      this.reconnects = (this.reconnects || 0) + 1;
+      logger.warn(`pusher ${this.dest.name} exited; reconnect #${this.reconnects}`);
+      this.set('reconnect', this.detail);
+      scheduleRetry(this, backoffMs(Math.min(this.attempts, 6), 3000, 60000));
+      checkShed(this);
+    });
+    this.set('pushing');
+  }
+
+  stop() {
+    this.stopped = true;
+    this.proc?.kill('SIGTERM');
+  }
+}
+
+const retryTimers = new Map();
+function scheduleRetry(pusher, ms) {
+  // Per-destination restart cooldown (restartCooldownSec, default 0).
+  // YouTube Stream-now needs >= 5 min between session restarts; reconnecting
+  // sooner leaves the dashboard stuck on "Preparing stream".
+  const cd = (pusher.dest.restartCooldownSec || 0) * 1000;
+  const wait = Math.max(ms, cd);
+  clearTimeout(retryTimers.get(pusher.dest.name));
+  retryTimers.set(pusher.dest.name, setTimeout(() => pusher.start(), wait));
+}
+
+function checkShed(pusher) {
+  // Too many failures in a row → shed this destination for a cooldown.
+  if (pusher.reconnects >= (cfg.adapt?.shedAfterFails || 6)) {
+    pusher.reconnects = 0;
+    pusher.attempts = 0;
+    const cooldown = (cfg.adapt?.shedCooldownSec || 120) * 1000;
+    pusher.shedUntil = Date.now() + cooldown;
+    logger.warn(`shedding destination ${pusher.dest.name} for ${cooldown / 1000}s`);
+    pusher.set('shed', 'too many failures');
+  }
+}
+
+const pushers = new Map();
+
+// ---------------- link-health / adaptation ----------------
+const WINDOW_MS = 10000;
+setInterval(() => {
+  if (!encoderProc) return;
+  // Encoder warmup: the first seconds report misleading speed/out_time.
+  if (encoderProgress.outTimeSec < 10) return;
+  const congested =
+    encoderProgress.speed < 0.9 ||
+    (encoderProgress.dropped - dropBase) > 0;
+  dropBase = encoderProgress.dropped;
+  congestionWindow.push(congested);
+  stableWindow.push(encoderProgress.speed > 0.97 && encoderProgress.dropped === 0);
+  if (congestionWindow.length > (cfg.adapt?.windowCount || 2)) congestionWindow.shift();
+  if (stableWindow.length > (cfg.adapt?.stepUpWindows || 30)) stableWindow.shift();
+
+  // Step DOWN: sustained congestion (all recent windows bad)
+  if (congestionWindow.length >= 2 && congestionWindow.every(Boolean) && stepDowns < 10) {
+    const idx = ORDER.indexOf(state.profile);
+    const next = ORDER[Math.min(idx + 1, ORDER.length - 1)];
+    if (next !== state.profile) {
+      logger.warn(`link congestion: stepping down ${state.profile} → ${next} (encoder restart)`);
+      state.profile = next;
+      stepDowns++;
+      restartEncoderAtNewProfile();
+    }
+    congestionWindow = [];
+  }
+
+  // Step UP: long stable period with encoder keeping up. Never step above
+  // maxProfile (clamped in ORDER): lower index = higher quality.
+  if (stableWindow.length >= (cfg.adapt?.stepUpWindows || 30) && stableWindow.every(Boolean)) {
+    const idx = ORDER.indexOf(state.profile);
+    const max = ORDER.indexOf(cfg.stream?.maxProfile || 'high');
+    const next = ORDER[Math.max(idx - 1, Math.max(max, 0))];
+    if (next !== state.profile) {
+      logger.info(`link stable: stepping up ${state.profile} → ${next}`);
+      state.profile = next;
+      restartEncoderAtNewProfile();
+    }
+    stableWindow = [];
+  }
+  writeStatus().catch(() => {});
+}, WINDOW_MS);
+
+function restartEncoderAtNewProfile() {
+  stopEncoder(); // 'exit' handler restarts it at the new profile
+}
+
+// ---------------- main ----------------
+let stopping = false;
+
+async function main() {
+  // Ensure MediaMTX is up before the encoder starts pushing to it (best effort).
+  await waitForRelay(cfg.relay?.url, 15000).catch(() => logger.warn('relay not confirmed; encoder will still start'));
+
+  // Relay mode: encoder → MediaMTX → pushers per destination.
+  // 'single' output mode: the encoder pushes DIRECTLY to the first enabled
+  // destination — no relay, no pushers (a home/Mac test or single-platform venue).
+  if ((cfg.output?.mode || 'relay') !== 'single') {
+    for (const d of enabledDestinations()) {
+      const p = new Pusher(d);
+      pushers.set(d.name, p);
+    }
+  }
+  await startEncoder();
+  for (const p of pushers.values()) setTimeout(() => p.start(), 3000);
+}
+
+function waitForRelay(url, timeoutMs) {
+  if (!url) return Promise.resolve();
+  const u = new URL(url);
+  return new Promise((resolve, reject) => {
+    const sock = net.connect({ host: u.hostname, port: Number(u.port) || 1935, timeout: 3000 });
+    sock.once('connect', () => { sock.destroy(); resolve(); });
+    sock.once('error', reject);
+    sock.once('timeout', () => { sock.destroy(); reject(new Error('relay timeout')); });
+    setTimeout(() => reject(new Error('relay wait timeout')), timeoutMs);
+  });
+}
+
+process.on('SIGTERM', () => {
+  stopping = true;
+  pushers.forEach((p) => p.stop());
+  stopAll();
+  process.exit(0);
+});
+
+main().catch((e) => { logger.error('supervisor failed', e); process.exit(1); });

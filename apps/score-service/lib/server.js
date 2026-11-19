@@ -1,0 +1,299 @@
+// Local HTTP service: admin page, match selection, state API (JSON + SSE with
+// delayed channel), manual scoring, static pages. Zero dependencies.
+// Serves the venue LAN only; never exposes stream keys or other secrets.
+
+import { createServer } from 'node:http';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { dirname, join, normalize } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fetchProgramme, partitionProgramme } from './programme.js';
+import { mapLivescoreEvent } from './mapping/nevobo.js';
+import { applyLivescore, emptyState } from './state.js';
+import { fetchTimeout, sleep } from './util.js';
+import { logger } from './logger.js';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const WEB_ROOT = join(HERE, '..', '..', '..', 'web');
+const OVERLAY_ROOT = join(HERE, '..', '..', '..', 'overlay');
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
+};
+
+export class Server {
+  /**
+   * opts: { host, port, assetsDir, runDir, club: {code, iri, name}, baseUrl, userAgent,
+   *         store: { getState, onManual, onSelectMatch, getSelectedMatch } }
+   */
+  constructor(opts) {
+    this.opts = opts;
+    this.clients = new Set(); // SSE subscribers: {res, delaySec, lastSent}
+    this.httpServer = null;
+    this._programmeCache = { at: 0, data: null, inflight: null };
+    // Ticker /live probes: serialised queue + global 429 cooldown.
+    this._liveGate = { chain: Promise.resolve(), blockedUntil: 0, consec429: 0 };
+  }
+
+  listen() {
+    const { host = '0.0.0.0', port = 8080 } = this.opts;
+    return new Promise((resolve, reject) => {
+      this.httpServer = createServer((req, res) => {
+        this._route(req, res).catch((e) => {
+          logger.error('request error', e?.stack || e);
+          try { this._json(res, { error: 'internal error' }, 500); } catch { /* sent */ }
+        });
+      });
+      this.httpServer.once('error', reject);
+      this.httpServer.listen(port, host, resolve);
+    });
+  }
+
+  close() { this.httpServer?.close(); }
+
+  /** Push full state to all zero-delay SSE clients (delayed ones pull on interval). */
+  broadcast(state) {
+    const payload = `event: state\ndata: ${JSON.stringify(state)}\n\n`;
+    for (const c of this.clients) {
+      if (c.delaySec > 0) continue;
+      try { c.res.write(payload); } catch { this.clients.delete(c); }
+    }
+  }
+
+  async _route(req, res) {
+    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    const p = url.pathname;
+
+    // ---- pages ------------------------------------------------------------
+    if (p === '/' || p === '/admin') return this._static(res, join(WEB_ROOT, 'admin.html'));
+    if (p === '/status') return this._static(res, join(WEB_ROOT, 'status.html'));
+    if (p === '/manual') return this._static(res, join(WEB_ROOT, 'manual.html'));
+    if (p === '/overlay' || p === '/overlay/') return this._static(res, join(OVERLAY_ROOT, 'overlay.html'));
+    if (p.startsWith('/overlay/')) return this._static(res, join(OVERLAY_ROOT, p.slice('/overlay/'.length)));
+    if (p.startsWith('/assets/')) {
+      return this._static(res, join(this.opts.assetsDir || WEB_ROOT, p.slice('/assets/'.length)));
+    }
+
+    // ---- API --------------------------------------------------------------
+    if (p === '/api/matches') return this._apiMatches(res);
+    if (p === '/api/live') return this._apiLive(req, res);
+    if (p === '/api/select') return this._apiSelect(req, res);
+    if (p === '/api/state') return this._json(res, this.opts.store.getState());
+    if (p === '/api/events') return this._sse(req, res);
+    if (p === '/api/manual') return this._apiManual(req, res);
+    if (p === '/api/health') {
+      const st = this.opts.store.getState();
+      const age = st.match.feedLastEventAt ? (Date.now() - Date.parse(st.match.feedLastEventAt)) / 1000 : null;
+      return this._json(res, { clients: this.clients.size, feedAgeSec: age, mode: st.match.mode });
+    }
+    if (p === '/api/match-info') {
+      return this._json(res, this.opts.store.getSelectedMatch?.() ?? null);
+    }
+
+    this._json(res, { error: 'not found' }, 404);
+  }
+
+  // ---- GET /api/matches: club programme (single RSS request, 60 s cache) ----
+  async _apiMatches(res) {
+    const club = this.opts.club;
+    if (!club?.code) return this._json(res, { error: 'no club configured (config.nevobo.club.code)' }, 500);
+    try {
+      if (!this._programmeCache.data || Date.now() - this._programmeCache.at > 60000) {
+        if (!this._programmeCache.inflight) {
+          this._programmeCache.inflight = fetchProgramme({
+            baseUrl: this.opts.baseUrl,
+            clubCode: club.code,
+            userAgent: this.opts.userAgent,
+            clubName: club.name,
+          }).then((data) => {
+            this._programmeCache = { at: Date.now(), data, inflight: null };
+          }).catch((e) => {
+            this._programmeCache.inflight = null;
+            throw e;
+          });
+        }
+        await this._programmeCache.inflight;
+      }
+      const parts = partitionProgramme(this._programmeCache.data);
+      const selected = this.opts.store.getSelectedMatch?.();
+      return this._json(res, {
+        club: club.name || club.code,
+        generatedAt: new Date().toISOString(),
+        selectedCode: selected?.code ?? null,
+        now: parts.now, soon: parts.soon, later: parts.later,
+      });
+    } catch (e) {
+      logger.error('/api/matches failed', e);
+      return this._json(res, { error: `programme unavailable: ${e.message}` }, e.status === 429 ? 429 : 502);
+    }
+  }
+
+  // ---- GET /api/live?code=H3E-DB: ONE gated /live probe for one match ------
+  // Used by the overlay ticker to fetch live scores for OTHER Aspasia matches:
+  // one separate call per match, serialised + 429-cooled (Nevobo rate rules).
+  async _apiLive(req, res) {
+    const code = new URL(req.url, 'http://localhost').searchParams.get('code');
+    if (!code) return this._json(res, { error: 'missing ?code' }, 400);
+    const resolver = this.opts.resolver;
+    if (!resolver) return this._json(res, { code, ok: false, reason: 'no-resolver' }, 500);
+    try {
+      const w = await resolver.resolve(code);
+      const metadataUrl = new URL(w['@id'], this.opts.baseUrl).toString();
+      const liveUrl = `${metadataUrl.replace(/\/$/, '')}/live`;
+      const out = await this._gatedLive(async () => {
+        const r = await fetchTimeout(liveUrl, {
+          headers: { 'user-agent': this.opts.userAgent, accept: 'application/json' },
+        }, 15000);
+        if (r.status === 429) {
+          const e = new Error('429 on ticker /live probe');
+          e.status = 429;
+          e.retryAfter = r.headers.get('retry-after') || 0;
+          r.body?.cancel().catch(() => {});
+          throw e;
+        }
+        if (r.status === 404) return { ok: false, reason: 'unavailable' }; // rule 3: no livescore
+        if (!r.ok) return { ok: false, reason: `http ${r.status}` };
+        let body = null;
+        try { body = await r.json(); } catch { /* empty body is fine */ }
+        const ev = mapLivescoreEvent(body);
+        if (!ev) return { ok: true, live: false };
+        const st = emptyState(liveUrl);
+        applyLivescore(st, ev);
+        return {
+          ok: true,
+          live: st.sets.length > 0 || !!st._stand,
+          sets: st.sets,
+          setsWon: st.setsWon,
+          stand: st._stand,
+          status: st.match.status,
+          updatedAt: st.updatedAt,
+        };
+      });
+      return this._json(res, { code, ...out });
+    } catch (e) {
+      if (e?.notFound) return this._json(res, { code, ok: false, reason: 'not-found' });
+      if (e?.status === 429) {
+        return this._json(res, { code, ok: false, reason: 'rate-limited', retryAfter: Number(e.retryAfter) || null }, 429);
+      }
+      logger.warn(`/api/live probe failed for ${code}: ${e?.message || e}`);
+      return this._json(res, { code, ok: false, reason: 'error' }, 502);
+    }
+  }
+
+  /** Serialised, spaced /live probes with a global 429 cooldown (shared gate). */
+  _gatedLive(fn) {
+    const g = this._liveGate;
+    const run = async () => {
+      const wait = g.blockedUntil - Date.now();
+      if (wait > 0) await sleep(wait);
+      try {
+        const out = await fn();
+        g.consec429 = 0;
+        return out;
+      } catch (e) {
+        if (e?.status === 429) {
+          g.consec429 += 1;
+          const ra = Number(e.retryAfter) || 0;
+          g.blockedUntil = Date.now() + Math.max(ra * 1000, Math.min(300000, 2000 * 2 ** g.consec429));
+          logger.warn(`ticker /live 429: cooling down ${Math.round((g.blockedUntil - Date.now()) / 1000)}s`);
+        }
+        throw e;
+      } finally {
+        await sleep(400); // polite spacing between per-match probes
+      }
+    };
+    const p = g.chain.then(run, run);
+    g.chain = p.catch(() => {});
+    return p;
+  }
+
+  // ---- POST /api/select {code}: resolve + start the livescore feed ---------
+  async _apiSelect(req, res) {
+    const body = await this._readJson(req);
+    const code = body?.code || null;
+    if (!code) return this._json(res, { error: 'body must be {"code":"H3E-DB"}' }, 400);
+    try {
+      const result = await this.opts.store.onSelectMatch(code);
+      return this._json(res, result ?? { ok: true });
+    } catch (e) {
+      logger.error('/api/select failed', e);
+      return this._json(res, { error: e.message, notFound: !!e.notFound }, e.notFound ? 404 : 502);
+    }
+  }
+
+  async _apiManual(req, res) {
+    const body = await this._readJson(req);
+    if (!body?.type) return this._json(res, { error: 'body must be {"type": ...}' }, 400);
+    try {
+      const state = this.opts.store.onManual(body);
+      return this._json(res, state);
+    } catch (e) {
+      logger.error('/api/manual failed', e);
+      return this._json(res, { error: e.message }, 400);
+    }
+  }
+
+  _sse(req, res) {
+    const delaySec = Number(new URL(req.url, 'http://x').searchParams.get('delay') || 0);
+    res.writeHead(200, {
+      'content-type': 'text/event-stream',
+      'cache-control': 'no-cache',
+      connection: 'keep-alive',
+    });
+    res.write(':connected\n\n');
+    const client = { res, delaySec, lastSent: null };
+    this.clients.add(client);
+    // immediate snapshot for zero-delay viewers
+    if (delaySec <= 0) {
+      try { res.write(`event: state\ndata: ${JSON.stringify(this.opts.store.getState())}\n\n`); } catch { /* */ }
+    }
+    const ka = setInterval(() => { try { res.write(':ka\n\n'); } catch { /* */ } }, 15000);
+    req.on('close', () => { clearInterval(ka); this.clients.delete(client); });
+  }
+
+  _readJson(req) {
+    return new Promise((resolve) => {
+      let body = '';
+      req.on('data', (c) => { body += c; if (body.length > 1e6) req.destroy(); });
+      req.on('end', () => { try { resolve(body ? JSON.parse(body) : {}); } catch { resolve({}); } });
+      req.on('error', () => resolve({}));
+    });
+  }
+
+  _json(res, obj, status = 200) {
+    const body = JSON.stringify(obj);
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(body);
+  }
+
+  async _static(res, path) {
+    const safe = normalize(path);
+    if (!safe.startsWith(WEB_ROOT) && !safe.startsWith(OVERLAY_ROOT)) {
+      return this._json(res, { error: 'forbidden' }, 403);
+    }
+    try {
+      const data = await readFile(safe);
+      res.writeHead(200, { 'content-type': MIME[safe.match(/\.[a-z0-9]+$/i)?.[0]?.toLowerCase()] || 'application/octet-stream', 'cache-control': 'no-cache, no-store, must-revalidate' });
+      res.end(data);
+    } catch {
+      this._json(res, { error: 'not found' }, 404);
+    }
+  }
+}
+
+/** score.txt for the pure-FFmpeg drawtext profile (best effort, never fatal). */
+export async function writeScoreTxt(runDir, state) {
+  try {
+    await mkdir(runDir, { recursive: true });
+    const sets = (state.sets || []).map((s) => `${s.a}-${s.b}`).join(' ');
+    const line = `${state.teams.a.short} ${state.setsWon?.a ?? 0}-${state.setsWon?.b ?? 0} ${state.teams.b.short}  ${sets}`;
+    await writeFile(join(runDir, 'score.txt'), line);
+  } catch (e) {
+    logger.warn(`score.txt write failed: ${e.message}`);
+  }
+}

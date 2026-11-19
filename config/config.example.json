@@ -1,0 +1,96 @@
+{
+  "_comment": "aspasia-match-stream main config. NEVER put stream keys here — they live in /etc/aspasia/secrets.env (env) or .key files. See docs/04-venue-runbook.md.",
+  "app": {
+    "name": "NevoboStreamer",
+    "version": "1.0.0",
+    "contact": "stream@yourclub.nl",
+    "_comment": "Identifies all Nevobo API traffic: User-Agent = '<name>/<version> (<contact>)'."
+  },
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8080
+  },
+  "match": {
+    "_comment": " EITHER metadataUrl OR components. The /live URL is derived by appending '/live'. This example is a real match (AMVJ-Martinus HS 2 vs Aspasia HS 3, Nieuwe Bankrashal Amstelveen).",
+    "metadataUrl": null,
+    "components": null
+  },
+  "nevobo": {
+    "baseUrl": "https://api.nevobo.nl",
+    "mercureTopicParam": "match",
+    "stallTimeoutSec": 90,
+    "liveRetryPerSet": true,
+    "requestTimeoutMs": 15000,
+    "club": {
+      "iri": "/relatiebeheer/verenigingen/ckl9s0b",
+      "code": "CKL9S0B",
+      "name": "Aspasia"
+    },
+    "requireSelection": true
+  },
+  "overlay": {
+    "scoreDelaySec": 15,
+    "_comment": "Score delay: keeps the scoreboard from spoiling the action ahead of video latency."
+  },
+  "input": {
+    "mode": "v4l2",
+    "device": "/dev/video0",
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "format": "mjpeg",
+    "_comment": "USB webcam capture. 1080p MJPEG downscaled to 720p output gives slightly better sharpness; fall back to 1280x720 / yuyv422 if the cam misbehaves. For testing on a non-Pi machine: {\"mode\":\"lavfi-test\"} or {\"mode\":\"file\",\"path\":\"/path/test.mp4\"}."
+  },
+  "audio": {
+    "enabled": true,
+    "device": "hw:CARD=Camera,DEV=0",
+    "sampleRate": 48000,
+    "channels": 2,
+    "denoiser": "afftdn",
+    "rnnoiseModel": "/opt/aspasia/models/std.rnnn"
+  },
+  "stream": {
+    "startProfile": "high",
+    "maxProfile": "high",
+    "distribution": "dual-relay",
+    "_comment": "dual-relay = encoder → MediaMTX → per-destination pushers. single = direct push to first enabled destination. dual-tee = single ffmpeg tee muxer (no per-destination reconnect)."
+  },
+  "encoder": {
+    "type": "libx264",
+    "preset": "veryfast",
+    "tune": "film"
+  },
+  "_comment_encoder": "Alternatives: {\"type\":\"h264_v4l2m2m\"} on Pi 4 (Pi 5 has no HW H.264 encoder!), {\"type\":\"h264_vaapi\",\"device\":\"/dev/dri/renderD128\"} on x86/Intel. libx264 presets: ultrafast..slow (CPU vs quality).",
+  "overlayRenderer": {
+    "mode": "chromium",
+    "fps": 5,
+    "url": "http://127.0.0.1:8080/overlay?delay=15&static=1",
+    "_comment": "mode 'chromium' pipes PNG frames into ffmpeg. For an ultra-low-CPU box use overlay.mode='drawtext' (score.txt, no Chromium)."
+  },
+  "relay": {
+    "url": "rtmp://127.0.0.1:8000/aspasia/live"
+  },
+  "destinations": {
+    "youtube": {
+      "enabled": true,
+      "ingest": "rtmps://a.rtmps.youtube.com/live2",
+      "keyEnv": "STREAM_KEY_YOUTUBE",
+      "keyFile": "/etc/aspasia/youtube.key",
+      "restartCooldownSec": 300,
+      "_comment": "restartCooldownSec: YouTube Stream-now needs >=5 min between session restarts or it sticks on 'Preparing stream' (docs/04-venue-runbook.md §3)."
+    },
+    "twitch": {
+      "enabled": true,
+      "ingest": "rtmps://ingest.global-contribute.live-video.net/app",
+      "keyEnv": "STREAM_KEY_TWITCH",
+      "keyFile": "/etc/aspasia/twitch.key"
+    }
+  },
+  "adapt": {
+    "windowCount": 2,
+    "stepUpWindows": 30,
+    "shedAfterFails": 6,
+    "shedCooldownSec": 120,
+    "_comment": "Step-down after sustained congestion (10 s windows); step-up after 5 min stable; shed a destination after 6 failed attempts (120 s cooldown)."
+  }
+}

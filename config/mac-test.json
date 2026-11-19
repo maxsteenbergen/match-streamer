@@ -1,0 +1,36 @@
+{
+  "_comment": "MAC CAMERA TEST — built-in FaceTime camera + mock score overlay, recorded to a local file. No stream keys, no external services. Play with: VLC or remux to mp4: ffmpeg -i /tmp/aspasia-cam-test.flv -c copy /tmp/aspasia-cam-test.mp4",
+  "app": { "name": "NevoboStreamer", "version": "1.0.0", "contact": "you@example.com" },
+  "runDir": "/tmp/aspasia-run",
+  "input": {
+    "mode": "avfoundation",
+    "device": "0:none",
+    "width": 1280,
+    "height": 720,
+    "fps": 30,
+    "_comment": "'0:none' = MacBook Pro Camera, no audio for this first test."
+  },
+  "audio": { "enabled": false },
+  "stream": { "startProfile": "balanced", "maxProfile": "high", "distribution": "single" },
+  "encoder": { "type": "libx264", "preset": "veryfast", "tune": "film" },
+  "overlayRenderer": {
+    "mode": "chromium",
+    "fps": 30,
+    "url": "http://127.0.0.1:8080/overlay?delay=0&static=1",
+    "chromiumBin": "/Applications/Chromium.app/Contents/MacOS/Chromium"
+  },
+  "output": { "mode": "single", "url": "/tmp/aspasia-cam-test.flv" },
+  "destinations": {
+    "youtube": {
+      "enabled": true,
+      "ingest": "rtmp://127.0.0.1:19351/live2",
+      "keyEnv": "STREAM_KEY_YOUTUBE"
+    },
+    "twitch": {
+      "enabled": false,
+      "ingest": "rtmp://ingest.global-contribute.live-video.net/app",
+      "keyEnv": "STREAM_KEY_TWITCH"
+    }
+  },
+  "adapt": { "windowCount": 12, "stepUpWindows": 30, "shedAfterFails": 6, "shedCooldownSec": 120 }
+}

@@ -1,0 +1,87 @@
+{
+  "_comment": "HOME-TEST config for a Fedora Linux VM. Single encode → local MediaMTX relay (no platform push). Match data comes from the mock source unless you point match.metadataUrl at a real match. See docs/03-test-plan.md §'Home testing on a Fedora VM'.",
+  "app": {
+    "name": "NevoboStreamer",
+    "version": "1.0.0",
+    "contact": "you@example.com"
+  },
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8080
+  },
+  "match": {
+    "metadataUrl": null,
+    "components": null
+  },
+  "nevobo": {
+    "baseUrl": "https://api.nevobo.nl",
+    "mercureTopicParam": "match",
+    "stallTimeoutSec": 90,
+    "liveRetryPerSet": true,
+    "club": {
+      "iri": "/relatiebeheer/verenigingen/ckl9s0b",
+      "code": "CKL9S0B",
+      "name": "Aspasia"
+    },
+    "requireSelection": true
+  },
+  "overlay": {
+    "scoreDelaySec": 0
+  },
+  "input": {
+    "mode": "v4l2",
+    "device": "/dev/video0",
+    "width": 1280,
+    "height": 720,
+    "fps": 30,
+    "format": "mjpeg",
+    "_comment": "USB webcam passed through to the VM (virt-manager → Add Hardware → USB device). mjpeg keeps USB bandwidth low. If the camera has no /dev/video audio device, see audio.device."
+  },
+  "audio": {
+    "enabled": true,
+    "device": "hw:CARD=Camera,DEV=0",
+    "sampleRate": 48000,
+    "channels": 2,
+    "denoiser": "afftdn",
+    "_comment": "Find your device with: arecord -l  →  e.g. hw:2,0 or hw:CARD=Camera,DEV=0. Fedora runs PipeWire; a direct hw: device usually still works. Test with: ffmpeg -f alsa -i hw:CARD=Camera,DEV=0 -t 5 /tmp/a.wav. Set enabled=false to test without audio."
+  },
+  "stream": {
+    "startProfile": "balanced",
+    "maxProfile": "balanced",
+    "distribution": "single"
+  },
+  "encoder": {
+    "type": "libx264",
+    "preset": "veryfast",
+    "tune": "film"
+  },
+  "_comment_encoder": "A VM usually has few cores; 'balanced' (3500 kbps) is a safe start. Check CPU in the status page and step up to 'high' if headroom allows.",
+  "overlayRenderer": {
+    "mode": "chromium",
+    "fps": 30,
+    "url": "http://127.0.0.1:8080/overlay?delay=0&static=1",
+    "chromiumBin": "chromium"
+  },
+  "output": {
+    "mode": "single",
+    "url": "rtmp://127.0.0.1:8000/aspasia/live"
+  },
+  "_comment_output": "single → local MediaMTX. Watch live with: ffplay rtmp://127.0.0.1:8000/aspasia/live. For a pure file test use: {\"mode\":\"single\",\"url\":\"/tmp/aspasia-home-test.flv\"} — no relay needed.",
+  "relay": {
+    "url": "rtmp://127.0.0.1:8000/aspasia/live"
+  },
+  "destinations": {
+    "youtube": {
+      "enabled": false
+    },
+    "twitch": {
+      "enabled": false
+    }
+  },
+  "adapt": {
+    "windowCount": 2,
+    "stepUpWindows": 30,
+    "shedAfterFails": 6,
+    "shedCooldownSec": 120
+  }
+}

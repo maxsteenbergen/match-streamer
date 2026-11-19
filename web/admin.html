@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aspasia — Wedstrijd kiezen</title>
+<style>
+  :root { --bg:#14161f; --fg:#f4f6ff; --muted:#9aa0b4; --card:#1d2130; --line:#2c3145;
+          --accent:#ffd23f; --ok:#46d17a; --warn:#e5a13f; --bad:#e5484d; }
+  * { box-sizing:border-box; margin:0; font-family:system-ui,sans-serif; }
+  body { background:var(--bg); color:var(--fg); max-width:820px; margin:0 auto; padding:20px 16px 60px; }
+  h1 { font-size:20px; }
+  .sub { color:var(--muted); font-size:13px; margin:4px 0 16px; }
+  h2 { font-size:14px; color:var(--muted); margin:20px 0 8px; text-transform:uppercase; letter-spacing:.06em; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin-bottom:8px; }
+  .row { display:flex; align-items:center; gap:12px; }
+  .time { font-variant-numeric:tabular-nums; font-weight:700; min-width:112px; }
+  .teams { flex:1; min-width:0; }
+  .teams b { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .meta { color:var(--muted); font-size:12px; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .chip { font-size:11px; padding:3px 8px; border-radius:999px; border:1px solid var(--line); color:var(--muted); white-space:nowrap; }
+  .chip.live { color:#111; background:var(--bad); border-color:var(--bad); font-weight:700; }
+  .chip.soon { color:#111; background:var(--accent); border-color:var(--accent); font-weight:700; }
+  .chip.selected { color:#111; background:var(--ok); border-color:var(--ok); font-weight:700; }
+  .pick { background:var(--accent); color:#111; border:0; border-radius:10px; padding:9px 14px;
+          font-weight:700; font-size:13px; cursor:pointer; white-space:nowrap; }
+  .pick:disabled { opacity:.45; cursor:default; }
+  .pick.active { background:var(--ok); }
+  .empty { color:var(--muted); padding:14px; }
+  .err { color:var(--bad); font-size:13px; min-height:18px; margin:10px 0; }
+  .now-bar { background:#241a1a; border:1px solid #5a3030; }
+  .selected-note { position:fixed; left:0; right:0; bottom:0; background:var(--card); border-top:1px solid var(--line);
+                   padding:12px 16px; display:flex; gap:12px; align-items:center; justify-content:space-between; }
+  .selected-note .lbl { font-size:13px; color:var(--muted); }
+  .selected-note .lbl b { color:var(--fg); }
+  .links a { color:#8ab4ff; font-size:13px; margin-left:14px; text-decoration:none; }
+  .past details { color:var(--muted); }
+  .past summary { cursor:pointer; font-size:13px; padding:10px 2px; }
+  .past .card { margin-bottom:6px; }
+  .past button { background:transparent; color:var(--fg); border:1px solid var(--line); }
+  details.away { margin:10px 0; }
+  details.away summary { cursor:pointer; color:var(--muted); font-size:13px; padding:8px 2px; }
+</style>
+</head>
+<body>
+  <h1 id="club">Wedstrijd kiezen…</h1>
+  <div class="sub">Selecteer een wedstrijd van de club — de livescore wordt direct opgehaald bij de Nevobo API.
+    <span class="links"><a href="/manual">Handmatige score</a><a href="/status">Status</a><a href="/overlay?preview=1&delay=0">Overlay-voorbeeld</a></span>
+  </div>
+  <div class="err" id="err"></div>
+  <div id="content"><div class="empty">Programma laden…</div></div>
+
+  <div class="selected-note" id="note" style="display:none">
+    <div class="lbl">Actief: <b id="note-code">–</b> · <span id="note-mode">–</span></div>
+    <div><a class="pick" href="/manual" style="text-decoration:none;display:inline-block">Scorebord bedienen</a></div>
+  </div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const fmtTime = (iso) => new Date(iso).toLocaleTimeString('nl-NL', { hour:'2-digit', minute:'2-digit' });
+const fmtDay  = (iso) => new Date(iso).toLocaleDateString('nl-NL', { weekday:'short', day:'numeric', month:'short' });
+const sameDay = (iso) => new Date(iso).toDateString() === new Date().toDateString();
+
+function row(m, selected) {
+  const playing = m.phase === 'now';
+  const soon = m.phase === 'soon';
+  const chip = playing ? '<span class="chip live">● speelt nu</span>'
+             : soon    ? '<span class="chip soon">straks</span>'
+             : '<span class="chip">'+m.status+'</span>';
+  const time = (sameDay(m.startsAt) ? '' : fmtDay(m.startsAt)+' ') + fmtTime(m.startsAt);
+  const when = new Date(m.startsAt).getTime() - Date.now();
+  const meta = [m.venue, (!playing && soon && when>0) ? 'over '+Math.round(when/60000)+' min' : null]
+    .filter(Boolean).join(' · ');
+  return `<div class="card ${playing?'now-bar':''}">
+    <div class="row">
+      <div class="time">${time}</div>
+      <div class="teams"><b>${m.label}</b><div class="meta">${meta||'&nbsp;'}</div></div>
+      ${chip}
+      ${m.code ? `<button class="pick ${selected?'active':''}" data-code="${m.code}">${selected?'actief':'kies'}</button>` : ''}
+    </div></div>`;
+}
+
+async function load() {
+  try {
+    const r = await fetch('/api/matches');
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    $('err').textContent = '';
+    $('club').textContent = d.club + ' — wedstrijd kiezen';
+
+    const html = [];
+    html.push(section('Speelt nu / straks', d.now, '<div class="empty card">Nu geen wedstrijd in dit venster.</div>'));
+    html.push(section('Binnenkort', d.soon));
+    if (d.later.length) {
+      html.push('<div class="past"><details><summary>Toon komende wedstrijden (' + d.later.length + ')</summary>');
+      html.push(section('Deze week verder', d.later));
+      html.push('</details></div>');
+    }
+    $('content').innerHTML = html.join('');
+
+    function section(title, items, emptyHtml) {
+      if (!items || !items.length) return emptyHtml || '';
+      const home = items.filter(m => m.atHome !== false);
+      const away = items.filter(m => m.atHome === false);
+      const out = [`<h2>${title}</h2>`];
+      out.push(...home.map(m => row(m, m.code === d.selectedCode)));
+      if (away.length) {
+        out.push(`<details class="away"><summary>Uitwedstrijden (${away.length})</summary>`);
+        out.push(...away.map(m => row(m, m.code === d.selectedCode)));
+        out.push('</details>');
+      }
+      return out.join('');
+    }
+
+    if (d.selectedCode) {
+      $('note').style.display = 'flex';
+      $('note-code').textContent = d.selectedCode;
+    }
+    wire();
+  } catch (e) {
+    $('err').textContent = 'Programma onbeschikbaar: ' + e.message;
+    $('content').innerHTML = '<div class="empty card">Geen programma geladen.</div>';
+  }
+  setTimeout(load, 30000);
+}
+
+function wire() {
+  document.querySelectorAll('button.pick').forEach(b => {
+    b.onclick = async () => {
+      const code = b.dataset.code;
+      b.disabled = true; b.textContent = '…';
+      try {
+        const r = await fetch('/api/select', {
+          method:'POST', headers:{'content-type':'application/json'},
+          body: JSON.stringify({ code }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || ('HTTP '+r.status));
+        $('err').textContent = '';
+        $('note').style.display = 'flex';
+        $('note-code').textContent = code;
+        load();
+      } catch (e) {
+        $('err').textContent = 'Selecteren mislukt: ' + e.message;
+        b.disabled = false; b.textContent = 'kies';
+      }
+    };
+  });
+}
+
+async function pollMode() {
+  try {
+    const s = await (await fetch('/api/state')).json();
+    $('note-mode').textContent = s.match.mode + (s.match.feedOk ? ' (feed ok)' : '');
+    if (s.match.id) { $('note').style.display = 'flex'; }
+  } catch { /* */ }
+  setTimeout(pollMode, 5000);
+}
+load();
+pollMode();
+</script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+{
+  "app": { "name": "NevoboStreamer", "version": "1.0.0", "contact": "you@example.com" },
+  "server": { "host": "0.0.0.0", "port": 8080 },
+  "match": { "metadataUrl": null, "components": null },
+  "nevobo": {
+    "baseUrl": "https://api.nevobo.nl",
+    "mercureTopicParam": "match",
+    "stallTimeoutSec": 90,
+    "club": {
+      "iri": "/relatiebeheer/verenigingen/ckl9s0b",
+      "code": "CKL9S0B",
+      "name": "Aspasia"
+    },
+    "requireSelection": true
+  },
+  "overlay": { "scoreDelaySec": 15 },
+  "input": {
+    "mode": "avfoundation",
+    "device": "0",
+    "width": 1280,
+    "height": 720,
+    "fps": 30,
+    "format": "mjpeg"
+  },
+  "audio": {
+    "enabled": true,
+    "device": "default",
+    "sampleRate": 48000,
+    "channels": 2,
+    "denoiser": "afftdn"
+  },
+  "stream": { "startProfile": "balanced", "maxProfile": "high", "distribution": "single" },
+  "encoder": { "type": "libx264", "preset": "veryfast", "tune": "film" },
+  "overlayRenderer": {
+    "mode": "chromium",
+    "fps": 30,
+    "url": "http://127.0.0.1:8080/overlay?delay=15&static=1",
+    "chromiumBin": "chromium"
+  },
+  "output": { "mode": "single", "url": "rtmp://127.0.0.1:8000/aspasia/live" },
+  "relay": { "url": "rtmp://127.0.0.1:8000/aspasia/live" },
+  "destinations": { "youtube": { "enabled": false }, "twitch": { "enabled": false } },
+  "adapt": { "windowCount": 2, "stepUpWindows": 30, "shedAfterFails": 6, "shedCooldownSec": 120 }
+}

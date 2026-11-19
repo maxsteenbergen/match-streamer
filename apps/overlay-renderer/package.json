@@ -1,0 +1,14 @@
+{
+  "name": "aspasia-overlay-renderer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Renders the HTML overlay off-screen (headless Chromium screencast) and streams PNG frames to stdout for FFmpeg's overlay filter",
+  "engines": { "node": ">=18" },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "scripts": {
+    "start": "node bin/overlay-renderer.js --url http://127.0.0.1:8080/overlay?delay=15"
+  }
+}

@@ -1,0 +1,24 @@
+[Unit]
+Description=Aspasia score service (Nevobo feed / manual scoring / overlay backend)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=aspasia
+ExecStart=/usr/bin/node /opt/aspasia/apps/score-service/bin/score-service.js --config /etc/aspasia/config.json --source nevobo --capture /var/lib/aspasia/captures/live.jsonl
+Restart=always
+RestartSec=3
+WatchdogSec=30
+NotifyAccess=all
+StandardOutput=journal
+StandardError=journal
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/aspasia /var/lib/aspasia
+ProtectHome=yes
+PrivateTmp=yes
+Environment=NODE_OPTIONS=
+
+[Install]
+WantedBy=multi-user.target

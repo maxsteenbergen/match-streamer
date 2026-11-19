@@ -1,0 +1,23 @@
+[Unit]
+Description=Aspasia stream supervisor (single encode + per-destination pushers)
+After=aspasia-score.service mediamtx.service
+Wants=aspasia-score.service mediamtx.service
+
+[Service]
+User=aspasia
+# Secrets via EnvironmentFile (chmod 600): STREAM_KEY_YOUTUBE / STREAM_KEY_TWITCH
+EnvironmentFile=-/etc/aspasia/secrets.env
+WorkingDirectory=/opt/aspasia/apps/stream
+ExecStart=/usr/bin/node /opt/aspasia/apps/stream/bin/stream-supervisor.js --config /etc/aspasia/config.json
+Restart=always
+RestartSec=3
+Nice=-8
+LimitMEMLOCK=64M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/aspasia
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

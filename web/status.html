@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aspasia status</title>
+<style>
+  :root { --bg:#14161f; --fg:#f4f6ff; --muted:#9aa0b4; --ok:#46d17a; --bad:#e5484d; }
+  * { box-sizing:border-box; font-family:system-ui,sans-serif; }
+  body { background:var(--bg); color:var(--fg); max-width:760px; margin:0 auto; padding:18px; }
+  h1 { font-size:20px; }
+  h2 { font-size:15px; color:var(--muted); margin:18px 0 6px; }
+  .card { background:#1d2130; border:1px solid #2c3145; border-radius:12px; padding:14px; margin-bottom:10px; }
+  .row { display:flex; justify-content:space-between; padding:3px 0; font-size:14px; }
+  .k { color:var(--muted); }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  pre { background:#11131c; padding:10px; border-radius:8px; font-size:12px; overflow:auto; }
+  a { color:#8ab4ff; }
+</style>
+</head>
+<body>
+  <h1>Appliance status</h1>
+  <div class="card" id="score"></div>
+  <h2>Stream</h2>
+  <div class="card" id="stream">loading…</div>
+  <h2>Health</h2>
+  <div class="card" id="health"></div>
+  <h2>Links</h2>
+  <div class="card"><a href="/manual">Handmatige score</a> · <a href="/overlay?preview=1&delay=0">Overlay preview</a></div>
+  <h2>Raw state</h2>
+  <pre id="raw">…</pre>
+  <script>
+    async function refresh() {
+      try {
+        const s = await (await fetch('/api/state')).json();
+        const h = await (await fetch('/api/health')).json();
+        const st = await (await fetch('/api/stream-status')).json().catch(() => null);
+        $('score').innerHTML = `
+          <div class="row"><span class="k">Match</span><span>${s.teams.a.name} – ${s.teams.b.name}</span></div>
+          <div class="row"><span class="k">Status</span><span>${s.match.status}</span></div>
+          <div class="row"><span class="k">Mode</span><span>${s.match.mode}</span></div>
+          <div class="row"><span class="k">Feed</span><span class="${s.match.feedOk ? 'ok' : 'bad'}">${s.match.feedOk ? 'ok' : 'down'}</span></div>
+          <div class="row"><span class="k">Sets</span><span>${(s.sets||[]).map(x=>x.a+'-'+x.b).join(', ')}</span></div>`;
+        $('health').innerHTML = `
+          <div class="row"><span class="k">score-service</span><span class="ok">running</span></div>
+          <div class="row"><span class="k">SSE clients</span><span>${h.clients}</span></div>
+          <div class="row"><span class="k">Feed age</span><span>${h.feedAgeSec ?? '–'}s</span></div>`;
+        $('stream').innerHTML = st ? renderStream(st) : 'stream-supervisor status niet beschikbaar';
+        $('raw').textContent = JSON.stringify(s, null, 2);
+      } catch (e) { $('health').textContent = 'error: ' + e.message; }
+    }
+    function renderStream(st) {
+      const rows = Object.entries(st.destinations || {}).map(([k, v]) =>
+        `<div class="row"><span class="k">${k}</span><span class="${v.ok ? 'ok' : 'bad'}">${v.state}${v.detail ? ' · ' + v.detail : ''}</span></div>`).join('');
+      return `
+        <div class="row"><span class="k">encoder</span><span class="${st.encoder?.ok ? 'ok' : 'bad'}">${st.encoder?.state || '–'}</span></div>
+        <div class="row"><span class="k">profile</span><span>${st.profile || '–'} (${st.bitrateKbps ?? '–'} kbps)</span></div>
+        <div class="row"><span class="k">speed</span><span>${st.encoder?.speed ?? '–'}×</span></div>
+        <div class="row"><span class="k">dropped frames</span><span>${st.encoder?.dropped ?? '–'}</span></div>
+        ${rows}`;
+    }
+    const $ = (id) => document.getElementById(id);
+    refresh(); setInterval(refresh, 3000);
+  </script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+# MediaMTX local relay — localhost only. External visibility: NONE.
+# The Pi pushes ONE encoded stream here; supervised per-destination ffmpeg
+# pushers read it back and forward to Twitch/YouTube (independent reconnect).
+logLevel: warn
+logDestinations: [stdout]
+
+rtmp: yes
+rtmpAddress: 127.0.0.1:8000
+
+rtsp: no
+hls: no
+webrtc: no
+srt: no
+
+paths:
+  aspasia:
+    source: publisher
