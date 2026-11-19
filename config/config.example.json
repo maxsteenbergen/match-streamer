@@ -8,7 +8,8 @@
   },
   "server": {
     "host": "0.0.0.0",
-    "port": 8080
+    "port": 8080,
+    "_comment": "UI auth: set ASPASIA_UI_PASSWORD in /etc/aspasia/secrets.env (HTTP Basic, user 'aspasia') to protect /manual, /admin and write endpoints. Prefer env over server.password here."
   },
   "match": {
     "_comment": " EITHER metadataUrl OR components. The /live URL is derived by appending '/live'. This example is a real match (AMVJ-Martinus HS 2 vs Aspasia HS 3, Nieuwe Bankrashal Amstelveen).",

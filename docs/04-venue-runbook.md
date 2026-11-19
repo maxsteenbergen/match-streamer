@@ -15,7 +15,12 @@
    sudo chmod 600 /etc/aspasia/secrets.env
    echo 'STREAM_KEY_YOUTUBE=xxxx-xxxx-xxxx'   | sudo tee -a /etc/aspasia/secrets.env
    echo 'STREAM_KEY_TWITCH=live_xxxxxxxx'     | sudo tee -a /etc/aspasia/secrets.env
+   echo 'ASPASIA_UI_PASSWORD=choose-a-password' | sudo tee -a /etc/aspasia/secrets.env
    ```
+   The `ASPASIA_UI_PASSWORD` protects the scoring/admin pages and write
+   endpoints with HTTP Basic auth (user `aspasia`) — anyone on venue Wi-Fi can
+   reach port 8080, but cannot change the score without it. Reads (status
+   page, overlay preview, SSE) stay open. Leave it unset only for a home test.
 5. Reboot → the appliance boots straight into streaming (test with `--source mock` config first, keys not yet needed).
 
 ## Match day (15 min)

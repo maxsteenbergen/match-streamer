@@ -33,6 +33,7 @@ export class Server {
    */
   constructor(opts) {
     this.opts = opts;
+    this.password = opts.auth?.password || process.env.ASPASIA_UI_PASSWORD || null;
     this.clients = new Set(); // SSE subscribers: {res, delaySec, lastSent}
     this.httpServer = null;
     this._programmeCache = { at: 0, data: null, inflight: null };
@@ -68,6 +69,22 @@ export class Server {
   async _route(req, res) {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const p = url.pathname;
+
+    // ---- auth (write endpoints + scoring/admin pages) ----------------------
+    // HTTP Basic; password comes from ASPASIA_UI_PASSWORD (secrets.env) or
+    // config server.password (discouraged). Unset → open (dev / home test).
+    // Reads stay open: /status, /overlay, /api/state, /api/events (SSE),
+    // /api/health — the status page and the Chromium renderer never log in.
+    if (['/manual', '/admin', '/api/manual', '/api/select'].includes(p) && this.password) {
+      const ok = this._checkBasicAuth(req);
+      if (!ok) {
+        res.writeHead(401, {
+          'www-authenticate': 'Basic realm="aspasia", charset="UTF-8"',
+          'content-type': 'application/json; charset=utf-8',
+        });
+        return res.end(JSON.stringify({ error: 'authentication required' }));
+      }
+    }
 
     // ---- pages ------------------------------------------------------------
     if (p === '/' || p === '/admin') return this._static(res, join(WEB_ROOT, 'admin.html'));
@@ -254,6 +271,20 @@ export class Server {
     }
     const ka = setInterval(() => { try { res.write(':ka\n\n'); } catch { /* */ } }, 15000);
     req.on('close', () => { clearInterval(ka); this.clients.delete(client); });
+  }
+
+  _checkBasicAuth(req) {
+    const h = req.headers.authorization || '';
+    const m = /^Basic (.+)$/i.exec(h);
+    if (!m) return false;
+    let user, pass;
+    try { [user, pass] = Buffer.from(m[1], 'base64').toString('utf8').split(/:(.+)/, 2); }
+    catch { return false; }
+    if (user !== 'aspasia') return false;
+    // constant-time-ish compare
+    const a = Buffer.from(String(pass));
+    const b = Buffer.from(String(this.password));
+    return a.length === b.length && a.equals(b);
   }
 
   _readJson(req) {

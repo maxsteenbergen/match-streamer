@@ -5,6 +5,8 @@ Wants=network-online.target
 
 [Service]
 User=aspasia
+# Shared secrets file: STREAM_KEY_* (stream unit) + ASPASIA_UI_PASSWORD (score unit)
+EnvironmentFile=-/etc/aspasia/secrets.env
 ExecStart=/usr/bin/node /opt/aspasia/apps/score-service/bin/score-service.js --config /etc/aspasia/config.json --source nevobo --capture /var/lib/aspasia/captures/live.jsonl
 Restart=always
 RestartSec=3

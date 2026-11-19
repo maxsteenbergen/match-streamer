@@ -280,6 +280,7 @@ const server = new Server({
   host: cfg.server.host,
   port: cfg.server.port,
   assetsDir: cfg.assetsDir,
+  auth: { password: cfg.server?.password || undefined }, // env ASPASIA_UI_PASSWORD is preferred (secrets.env)
   runDir,
   baseUrl: cfg.nevobo.baseUrl,
   userAgent,
