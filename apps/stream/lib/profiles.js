@@ -250,6 +250,12 @@ export function buildPusherArgs({ relayUrl, destUrl, progressFd }) {
     '-rw_timeout', '10000000',          // 10 s — detects stalls on flaky links
     '-i', relayUrl,
     '-c', 'copy',
+    // rw_timeout must ALSO sit before the output: when the ingest drops the
+    // connection mid-write (Twitch closes it after an upstream outage), a
+    // blocked send to the half-closed socket hangs ffmpeg FOREVER otherwise
+    // (no SO_SNDTIMEO → stuck in sock_alloc_send_pskb → zombie 'pushing').
+    // With it, the write fails after 10 s → ffmpeg exits → reconnect.
+    '-rw_timeout', '10000000',
     '-f', 'flv',
     destUrl,
   ];

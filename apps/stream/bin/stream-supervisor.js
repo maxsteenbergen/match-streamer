@@ -448,7 +448,9 @@ class Pusher {
     });
     // progress fd4: a pusher that falls behind reports speed < 1
     let pbuf = '';
+    this.lastProgressAt = Date.now();
     this.proc.stdio[3]?.on('data', (d) => {
+      this.lastProgressAt = Date.now();
       pbuf += d;
       let i;
       while ((i = pbuf.indexOf('\n')) >= 0) {
@@ -457,17 +459,32 @@ class Pusher {
         if (k === 'speed') this.speed = parseFloat(v) || 0;
       }
     });
+    // Progress-stall watchdog: ffmpeg reports progress every second, so 30 s
+    // of silence means the process is hung (e.g. blocked writing to a
+    // half-closed ingest socket — see profiles.js rw_timeout note). Kill it;
+    // the 'exit' handler reconnects.
+    this.stallTimer = setInterval(() => {
+      if (this.stopped || !this.proc) return;
+      if (Date.now() - this.lastProgressAt > 30000) {
+        logger.warn(`pusher ${this.dest.name} progress stalled >30s — killing for reconnect`);
+        this.proc.kill('SIGKILL'); // no graceful exit possible; it's stuck in a syscall
+      }
+    }, 10000);
 
     this.proc.on('error', (err) => {
+      clearInterval(this.stallTimer);
       this.proc = null;
       this.set('error', `spawn failed: ${err.message}`);
       scheduleRetry(this, backoffMs(Math.min(this.attempts, 6), 3000, 60000));
     });
     this.proc.on('exit', () => {
+      clearInterval(this.stallTimer);
       this.proc = null;
       if (this.stopped) return;
       this.reconnects = (this.reconnects || 0) + 1;
-      logger.warn(`pusher ${this.dest.name} exited; reconnect #${this.reconnects}`);
+      // Include the captured stderr tail (redacted) — without it, "why did
+      // the ingest drop us" is unanswerable (detail regex often misses).
+      logger.warn(`pusher ${this.dest.name} exited; reconnect #${this.reconnects} — last stderr: ${errbuf.split('\n').slice(-3).join(' | ')}`);
       this.set('reconnect', this.detail);
       scheduleRetry(this, backoffMs(Math.min(this.attempts, 6), 3000, 60000));
       checkShed(this);
@@ -477,6 +494,7 @@ class Pusher {
 
   stop() {
     this.stopped = true;
+    clearInterval(this.stallTimer);
     this.proc?.kill('SIGTERM');
   }
 }
