@@ -89,7 +89,7 @@ async function readConfig(path) {
       audio: { enabled: true, device: null, denoiser: 'afftdn' },
       encoder: { type: 'libx264', preset: 'veryfast' },
       overlay: { mode: 'none' },
-      output: { mode: 'single', url: 'rtmp://127.0.0.1:8000/aspasia/live' },
+      output: { mode: 'single', url: 'rtmp://127.0.0.1:8000/aspasia' },
       destinations: {},
     };
   }
@@ -136,8 +136,8 @@ async function writeStatus() {
       bitrateKbps: encoderProgress.bitrateKbps,
     },
     destinations: Object.fromEntries(Object.entries(state.destinations).map(([k, v]) => [k, {
-      ok: v.state === 'live' || v.state === 'pushing',
-      state: v.state, detail: v.detail, attempts: v.attempts,
+      ok: v.stateName === 'live' || v.stateName === 'pushing',
+      state: v.stateName, detail: v.detail, attempts: v.attempts,
     }])),
     stepDowns,
   };
@@ -176,6 +176,8 @@ function startRenderer() {
     '--fps', String(cfg.overlayRenderer.fps || 5),
   ];
   if (cfg.overlayRenderer.chromiumBin) args.push('--chromium-bin', cfg.overlayRenderer.chromiumBin);
+  // Hardened-unit chromium needs a writable data dir (see renderer notes).
+  if (cfg.overlayRenderer.userDataDir) args.push('--user-data-dir', cfg.overlayRenderer.userDataDir);
   logger.info(`starting overlay renderer (${cfg.overlayRenderer.chromiumBin || 'chromium'})`);
   rendererReady = false;
   rendererProc = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -198,6 +200,53 @@ function stopRenderer() {
   if (rendererProc) { const p = rendererProc; rendererProc = null; p.kill('SIGTERM'); }
 }
 
+// ---------------- camera co-process (Pi CSI: rpicam-vid) ----------------
+// libcamera sensors are not readable by ffmpeg directly (raw Bayer device),
+// so rpicam-vid runs as a co-process doing the ISP conversion and streams
+// raw YUV420 frames on its stdout, which the encoder reads as a rawvideo
+// pipe input. Same ownership pattern as the overlay renderer: spawn → feed
+// → restart on exit, with the encoder restarted alongside on pipe loss.
+let camProc = null;
+let camRestarting = false;
+
+function startCamera() {
+  if (cfg.input?.mode !== 'rpicam') return null;
+  const i = cfg.input;
+  const bin = i.bin || 'rpicam-vid';
+  const args = [
+    '--width', String(i.width || 1536),
+    '--height', String(i.height || 864),
+    '--framerate', String(i.fps || 30),
+    '--timeout', '0', // run until killed (the default 5 s would end the feed)
+    '--nopreview',
+    '--output', '-',
+    ...(i.extraArgs || []), // e.g. exposure/AWB locks for 50 Hz gyms
+  ];
+  logger.info(`starting camera co-process: ${bin} ${i.width}x${i.height}@${i.fps || 30}`);
+  camProc = spawn(bin, args, { stdio: ['ignore', 'pipe', 'inherit'] });
+  camProc.on('error', (err) => {
+    logger.error(`rpicam-vid spawn failed: ${err.message}`);
+    camProc = null;
+    if (!stopping) setTimeout(startCamera, 5000);
+  });
+  camProc.on('exit', (code) => {
+    logger.warn(`rpicam-vid exited (${code}) — restarting it and the encoder`);
+    camProc = null;
+    if (!stopping && !camRestarting) {
+      camRestarting = true;
+      setTimeout(() => {
+        camRestarting = false;
+        stopEncoder(); // encoder's camera pipe got EOF; restart to reconnect
+      }, 1000);
+    }
+  });
+  return camProc;
+}
+
+function stopCamera() {
+  if (camProc) { const p = camProc; camProc = null; p.kill('SIGTERM'); }
+}
+
 // ---------------- encoder ----------------
 async function startEncoder() {
   const profile = state.profile;
@@ -207,16 +256,27 @@ async function startEncoder() {
     // No destinations: local sink only (home test / dry run).
     output = cfg.output?.url
       ? { mode: 'single', url: cfg.output.url }
-      : { mode: 'relay', url: cfg.relay?.url || 'rtmp://127.0.0.1:8000/aspasia/live' };
+      : { mode: 'relay', url: cfg.relay?.url || 'rtmp://127.0.0.1:8000/aspasia' };
   } else {
     output = { mode: cfg.output?.mode || 'relay', ...outputArgs() };
   }
 
-  // Overlay: renderer owns fd 3 (PNG frames); progress goes to fd 4.
   const overlay = cfg.overlayRenderer && cfg.overlayRenderer.mode !== 'none'
-    ? { mode: 'pipe', fd: 3, fps: cfg.overlayRenderer.fps || 5 }
+    ? { mode: 'pipe', fps: cfg.overlayRenderer.fps || 5 }
     : (cfg.overlay || { mode: 'none' });
-  const progressFd = overlay.mode === 'pipe' ? 4 : 3;
+
+  // fd layout (spawn stdio index = fd number):
+  //   overlay + camera: fd3 = overlay PNG frames, fd4 = camera YUV frames, fd5 = progress
+  //   camera only:      fd3 = camera YUV frames, fd4 = progress
+  //   overlay only:     fd3 = overlay PNG frames, fd4 = progress
+  //   none:             fd3 = progress
+  const camPipe = cfg.input?.mode === 'rpicam';
+  let overlayFd = null, camFd = null, progressFd;
+  if (camPipe && overlay.mode === 'pipe') { overlayFd = 3; camFd = 4; progressFd = 5; }
+  else if (camPipe) { camFd = 3; progressFd = 4; }
+  else if (overlay.mode === 'pipe') { overlayFd = 3; progressFd = 4; }
+  else progressFd = 3;
+
   if (overlay.mode === 'pipe') {
     if (!rendererProc) startRenderer(); // first, so its stdout can feed fd 3
     // Wait for the renderer's first frame before spawning ffmpeg so the
@@ -234,23 +294,40 @@ async function startEncoder() {
     rendererReady = true;
   }
 
+  // Camera pipe: NO first-frame wait. ffmpeg binds a rawvideo input purely
+  // from argv (-video_size / -pixel_format / -framerate), so a slow camera
+  // start only delays the first frame instead of failing the filtergraph
+  // bind. Never peek at this stream: a consumed 'data' chunk would shift
+  // the fixed-size YUV frame alignment permanently.
+  if (camPipe) {
+    if (!camProc) startCamera();
+    if (!camProc) {
+      logger.warn('rpicam-vid could not be started — retrying');
+      setTimeout(() => startEncoder().catch(() => {}), 5000);
+      return;
+    }
+  }
+
   const encArgs = buildEncoderArgs({
     profile,
     encoder: cfg.encoder,
-    input: cfg.input,
+    input: camPipe ? { ...cfg.input, fd: camFd } : cfg.input,
     audio: cfg.audio,
-    overlay,
+    overlay: overlay.mode === 'pipe' ? { ...overlay, fd: overlayFd } : overlay,
     output,
     progressFd,
   });
 
   logger.info(`starting encoder: profile=${profile} → ${dests.map((d) => d.name).join(', ') || 'local sink'}`);
-  // fd 0-2 = std; fd 3 = PNG frames (renderer stdout) when pipe overlay;
-  // fd 4 = progress pipe. ffmpeg gets `-progress pipe:<progressFd>`.
-  const stdio = overlay.mode === 'pipe'
-    ? ['ignore', 'ignore', 'inherit', 'pipe', 'pipe']
-    : ['ignore', 'ignore', 'inherit', 'pipe'];
-  if (overlay.mode === 'pipe' && rendererProc) stdio[3] = rendererProc.stdout; // fd3 = frames from renderer
+  // fd 0-2 = std; pipe fds per the layout above (frame pipes from the
+  // owning co-process, progress from a fresh pipe). ffmpeg gets
+  // `-progress pipe:<progressFd>`.
+  const stdio = ['ignore', 'ignore', 'inherit'];
+  for (let f = 3; f <= progressFd; f++) {
+    if (f === camFd) stdio[f] = camProc.stdout;               // raw YUV frames
+    else if (f === overlayFd) stdio[f] = rendererProc.stdout; // PNG frames
+    else stdio[f] = 'pipe';                                    // -progress
+  }
   encoderProc = spawn('ffmpeg', encArgs, { stdio });
   encoderProgress = { speed: 1, fps: 0, bitrateKbps: 0, dropped: 0, dupFrames: 0, outTimeSec: 0 };
   dropBase = 0;
@@ -287,6 +364,9 @@ async function startEncoder() {
       // The renderer's stdout pipe broke with the encoder (EPIPE mutes it) —
       // restart the renderer too so the next attempt gets frames.
       stopRenderer();
+      // Same for the camera co-process: its pipe died with the encoder, so
+      // the next encoder run needs a fresh rpicam-vid on a fresh pipe.
+      stopCamera();
       setTimeout(() => startEncoder().catch(() => {}), 2000); // auto-recover
     }
     writeStatus();
@@ -301,6 +381,7 @@ function stopEncoder() {
 function stopAll() {
   stopEncoder();
   stopRenderer();
+  stopCamera();
 }
 
 // ---------------- destinations ----------------
@@ -316,7 +397,7 @@ function outputArgs() {
     if (!d) throw new Error('no destination enabled');
     return { url: destUrl(d) };
   }
-  return { url: cfg.relay?.url || 'rtmp://127.0.0.1:8000/aspasia/live' };
+  return { url: cfg.relay?.url || 'rtmp://127.0.0.1:8000/aspasia' };
 }
 
 function destUrl(d) {
@@ -353,10 +434,13 @@ class Pusher {
 
     this.attempts++;
     this.set('connecting', `attempt ${this.attempts}`);
-    const pullUrl = cfg.relay?.url || 'rtmp://127.0.0.1:8000/aspasia/live';
+    const pullUrl = cfg.relay?.url || 'rtmp://127.0.0.1:8000/aspasia';
+    // progressFd 3 = stdio[3] in the spawn stdio array below — MUST match or
+    // the progress pipe goes unread, fills (~64 KB), and ffmpeg wedges
+    // writing its own status (stall → watchdog kill → session churn).
     this.proc = spawn('ffmpeg', buildPusherArgs({
-      relayUrl: pullUrl, destUrl: url, progressFd: 4,
-    }), { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] }); // fd4 = progress
+      relayUrl: pullUrl, destUrl: url, progressFd: 3,
+    }), { stdio: ['ignore', 'ignore', 'pipe', 'pipe'] }); // fd2 = stderr, fd3 = progress
 
     let errbuf = '';
     this.proc.stderr.on('data', (d) => {
@@ -367,7 +451,9 @@ class Pusher {
     });
     // progress fd4: a pusher that falls behind reports speed < 1
     let pbuf = '';
+    this.lastProgressAt = Date.now();
     this.proc.stdio[3]?.on('data', (d) => {
+      this.lastProgressAt = Date.now();
       pbuf += d;
       let i;
       while ((i = pbuf.indexOf('\n')) >= 0) {
@@ -376,17 +462,32 @@ class Pusher {
         if (k === 'speed') this.speed = parseFloat(v) || 0;
       }
     });
+    // Progress-stall watchdog: ffmpeg reports progress every second, so 30 s
+    // of silence means the process is hung (e.g. blocked writing to a
+    // half-closed ingest socket — see profiles.js rw_timeout note). Kill it;
+    // the 'exit' handler reconnects.
+    this.stallTimer = setInterval(() => {
+      if (this.stopped || !this.proc) return;
+      if (Date.now() - this.lastProgressAt > 30000) {
+        logger.warn(`pusher ${this.dest.name} progress stalled >30s — killing for reconnect`);
+        this.proc.kill('SIGKILL'); // no graceful exit possible; it's stuck in a syscall
+      }
+    }, 10000);
 
     this.proc.on('error', (err) => {
+      clearInterval(this.stallTimer);
       this.proc = null;
       this.set('error', `spawn failed: ${err.message}`);
       scheduleRetry(this, backoffMs(Math.min(this.attempts, 6), 3000, 60000));
     });
     this.proc.on('exit', () => {
+      clearInterval(this.stallTimer);
       this.proc = null;
       if (this.stopped) return;
       this.reconnects = (this.reconnects || 0) + 1;
-      logger.warn(`pusher ${this.dest.name} exited; reconnect #${this.reconnects}`);
+      // Include the captured stderr tail (redacted) — without it, "why did
+      // the ingest drop us" is unanswerable (detail regex often misses).
+      logger.warn(`pusher ${this.dest.name} exited; reconnect #${this.reconnects} — last stderr: ${errbuf.split('\n').slice(-3).join(' | ')}`);
       this.set('reconnect', this.detail);
       scheduleRetry(this, backoffMs(Math.min(this.attempts, 6), 3000, 60000));
       checkShed(this);
@@ -396,6 +497,7 @@ class Pusher {
 
   stop() {
     this.stopped = true;
+    clearInterval(this.stallTimer);
     this.proc?.kill('SIGTERM');
   }
 }
@@ -490,7 +592,18 @@ async function main() {
     }
   }
   await startEncoder();
-  for (const p of pushers.values()) setTimeout(() => p.start(), 3000);
+  // Start pushers only once the encoder is actually producing output. The
+  // old fixed 3 s delay raced the overlay renderer's chromium warm-up: the
+  // pusher died on an unpublished relay and its retry then burned the
+  // destination's restart cooldown (5 min on YouTube). Poll out_time; hard
+  // cap so a broken encoder can't hold pushers hostage forever.
+  const t0 = Date.now();
+  const waitPublished = setInterval(() => {
+    if (encoderProgress.outTimeSec >= 2 || Date.now() - t0 > 30000) {
+      clearInterval(waitPublished);
+      for (const p of pushers.values()) p.start();
+    }
+  }, 500);
 }
 
 function waitForRelay(url, timeoutMs) {

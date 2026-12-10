@@ -30,14 +30,20 @@ echo "==> MediaMTX (single MIT-licensed binary, arm64/amd64)"
 ARCH="$(dpkg --print-architecture)"
 case "$ARCH" in arm64|armhf|amd64) ;; *) echo "unsupported arch $ARCH"; exit 1;; esac
 MTX_VERSION="$(curl -fsSL https://api.github.com/repos/bluenviron/mediamtx/releases/latest | grep -oP '"tag_name":\s*"\K[^"]+')"
+# Asset names carry the tag verbatim (mediamtx_v1.22.1_linux_arm64.tar.gz);
+# older releases used an unprefixed version — try both spellings.
 mkdir -p /opt/mediamtx
-curl -fsSL "https://github.com/bluenviron/mediamtx/releases/download/${MTX_VERSION}/mediamtx_${MTX_VERSION#v}_linux_${ARCH}.tar.gz" \
-  | tar -xz -C /opt/mediamtx
+curl -fsSL "https://github.com/bluenviron/mediamtx/releases/download/${MTX_VERSION}/mediamtx_${MTX_VERSION}_linux_${ARCH}.tar.gz" \
+  | tar -xz -C /opt/mediamtx \
+  || curl -fsSL "https://github.com/bluenviron/mediamtx/releases/download/${MTX_VERSION}/mediamtx_${MTX_VERSION#v}_linux_${ARCH}.tar.gz" \
+       | tar -xz -C /opt/mediamtx
 chmod +x /opt/mediamtx/mediamtx
 
 echo "==> User & directories"
 id -u "$APP_USER" >/dev/null 2>&1 || useradd --system --home "$INSTALL_DIR" --shell /usr/sbin/nologin "$APP_USER"
-mkdir -p "$INSTALL_DIR" "$ETC_DIR" "$STATE_DIR" "$RUN_DIR" "$STATE_DIR/captures" /opt/aspasia/models
+# CSI camera access for rpicam-vid (video) and the ISP/dma-heap (render).
+usermod -aG video,render "$APP_USER" 2>/dev/null || true
+mkdir -p "$INSTALL_DIR" "$ETC_DIR" "$STATE_DIR" "$RUN_DIR" "$STATE_DIR/captures" "$STATE_DIR/chromium" /opt/aspasia/models
 cp -a "$REPO_DIR/apps" "$INSTALL_DIR/"
 # Only deploy/scripts is needed at runtime (watchdog, camera setup, dry-run);
 # systemd units and the relay config are installed to /etc separately.
@@ -50,12 +56,26 @@ cp -a "$REPO_DIR/overlay" "$REPO_DIR/web" "$INSTALL_DIR/"
 curl -fsSL -o /opt/aspasia/models/std.rnnn https://raw.githubusercontent.com/gregorias/rnnoise-models/master/somnolent-hogwash-2018-09-01/std.rnnn || \
   echo "WARN: RNNoise model download failed; keep using afftdn"
 
+# Ownership: everything under INSTALL_DIR / STATE_DIR must belong to the
+# appliance user — chromium builds its user-data dir under its $HOME
+# ("Failed to create headless user data directory container" otherwise) and
+# the supervisor writes captures. RUN_DIR lives on tmpfs, so a tmpfiles.d
+# entry recreates it with the right owner at every boot. (Must run AFTER all
+# copying above — cp -a preserves root ownership.)
+chown -R "$APP_USER":"$APP_USER" "$INSTALL_DIR" "$STATE_DIR" "$RUN_DIR"
+echo 'd /run/aspasia 0755 aspasia aspasia -' > /etc/tmpfiles.d/aspasia.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/aspasia.conf 2>/dev/null || true
+
 echo "==> Config & secrets"
 [ -f "$ETC_DIR/config.json" ] || cp "$REPO_DIR/config/config.example.json" "$ETC_DIR/config.json"
 [ -f "$ETC_DIR/mediamtx.yml" ] || cp "$REPO_DIR/deploy/mediamtx.yml" "$ETC_DIR/mediamtx.yml"
-# Secrets (stream keys + ASPASIA_UI_PASSWORD): one root-owned file, never in
-# config or logs. KEY=value lines; see docs/04-venue-runbook.md step 4.
-touch "$ETC_DIR/secrets.env"; chmod 600 "$ETC_DIR/secrets.env"
+# Secrets (stream keys + ASPASIA_UI_PASSWORD): root-owned, group-readable by
+# the appliance user (the supervisor's own loader reads it as a fallback to
+# systemd's EnvironmentFile). Never in config, never in logs. KEY=value lines;
+# see docs/04-venue-runbook.md step 4.
+touch "$ETC_DIR/secrets.env"
+chown root:"$APP_USER" "$ETC_DIR/secrets.env"
+chmod 640 "$ETC_DIR/secrets.env"
 
 echo "==> systemd units"
 cp "$REPO_DIR"/deploy/systemd/*.service /etc/systemd/system/

@@ -17,6 +17,7 @@
 //   node bin/score-service.js --source mock --delay 0
 
 import { appendFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
 import { Server, writeScoreTxt } from '../lib/server.js';
@@ -337,6 +338,25 @@ const server = new Server({
 });
 
 await server.listen();
+
+// systemd watchdog heartbeat. The unit declares WatchdogSec=30, which makes
+// systemd SIGABRT the process if it never sends WATCHDOG=1 — without this
+// heartbeat the score service was silently executed every 30 s since boot
+// (verified on the Debian VM dry run: 131 kills). systemd sets NOTIFY_SOCKET
+// and WATCHDOG_USEC in our environment only when the unit declares a
+// watchdog; beat at 1/3 of the limit via systemd-notify (ships with
+// systemd — keeps the app zero-dependency; node cannot send unix datagrams
+// natively).
+if (process.env.NOTIFY_SOCKET && process.env.WATCHDOG_USEC) {
+  const intervalMs = Math.max(1000, Math.round(parseInt(process.env.WATCHDOG_USEC, 10) / 3000));
+  const beat = () => execFile('systemd-notify', ['WATCHDOG=1'], () => {});
+  beat();
+  const beatTimer = setInterval(beat, intervalMs);
+  beatTimer.unref?.();
+  logger.info(`systemd watchdog heartbeat every ${Math.round(intervalMs / 1000)}s`);
+} else {
+  logger.info('no systemd watchdog (NOTIFY_SOCKET unset) — heartbeat disabled');
+}
 
 // Delayed SSE viewers pull their snapshot here.
 setInterval(() => {

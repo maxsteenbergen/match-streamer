@@ -45,7 +45,7 @@ node apps/score-service/bin/replay.js --file capture.jsonl --speed 2 --target ht
 ```
 node apps/score-service/bin/score-service.js --source mock &
 ./deploy/scripts/dry-run.sh file    # 30 s lavfi testsrc encode → local mp4
-./deploy/scripts/dry-run.sh local   # encoder → MediaMTX; view with ffplay rtmp://127.0.0.1:8000/aspasia/live
+./deploy/scripts/dry-run.sh local   # encoder → MediaMTX; view with ffplay rtmp://127.0.0.1:8000/aspasia
 ```
 
 | Check | Pass when |
@@ -94,7 +94,7 @@ node apps/stream/bin/stream-supervisor.js --config config/config.home-test.json
 | What | How | Pass when |
 |---|---|---|
 | Overlay alone | browser → `http://<vm-ip>:8080/overlay?preview=1&delay=0` | scoreboard follows the mock match |
-| Live picture | `ffplay rtmp://127.0.0.1:8000/aspasia/live` | camera + scoreboard composited, 720p30 |
+| Live picture | `ffplay rtmp://127.0.0.1:8000/aspasia` | camera + scoreboard composited, 720p30 |
 | A/V sync | clap in front of the camera | clap visible and audible within ~200 ms |
 | Manual scoring | phone → `http://<vm-ip>:8080/manual` (VM needs **bridged** networking to be reachable) | taps appear on the overlay after the configured delay |
 | CPU headroom | `http://<vm-ip>:8080/status` → encoder `speed` | speed ≈ 1.0×; raise `stream.startProfile` to `high` if CPU < 70 % |

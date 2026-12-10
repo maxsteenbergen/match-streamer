@@ -13,7 +13,7 @@ RUN_DIR="/run/aspasia"
 case "$MODE" in
   local)
     echo "==> Start encoder to LOCAL sink only (MediaMTX, no platform push)"
-    echo "    Watch it: ffplay rtmp://127.0.0.1:8000/aspasia/live  (from any LAN PC)"
+    echo "    Watch it: ffplay rtmp://127.0.0.1:8000/aspasia  (from any LAN PC)"
     echo "    This validates capture, overlay, sync and sustainable bitrate."
     systemd-run --unit=aspasia-dryrun-local --collect \
       node /opt/aspasia/apps/stream/bin/stream-supervisor.js \
