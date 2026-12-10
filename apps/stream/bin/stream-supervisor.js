@@ -435,9 +435,12 @@ class Pusher {
     this.attempts++;
     this.set('connecting', `attempt ${this.attempts}`);
     const pullUrl = cfg.relay?.url || 'rtmp://127.0.0.1:8000/aspasia';
+    // progressFd 3 = stdio[3] in the spawn stdio array below — MUST match or
+    // the progress pipe goes unread, fills (~64 KB), and ffmpeg wedges
+    // writing its own status (stall → watchdog kill → session churn).
     this.proc = spawn('ffmpeg', buildPusherArgs({
-      relayUrl: pullUrl, destUrl: url, progressFd: 4,
-    }), { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] }); // fd4 = progress
+      relayUrl: pullUrl, destUrl: url, progressFd: 3,
+    }), { stdio: ['ignore', 'ignore', 'pipe', 'pipe'] }); // fd2 = stderr, fd3 = progress
 
     let errbuf = '';
     this.proc.stderr.on('data', (d) => {
@@ -589,7 +592,18 @@ async function main() {
     }
   }
   await startEncoder();
-  for (const p of pushers.values()) setTimeout(() => p.start(), 3000);
+  // Start pushers only once the encoder is actually producing output. The
+  // old fixed 3 s delay raced the overlay renderer's chromium warm-up: the
+  // pusher died on an unpublished relay and its retry then burned the
+  // destination's restart cooldown (5 min on YouTube). Poll out_time; hard
+  // cap so a broken encoder can't hold pushers hostage forever.
+  const t0 = Date.now();
+  const waitPublished = setInterval(() => {
+    if (encoderProgress.outTimeSec >= 2 || Date.now() - t0 > 30000) {
+      clearInterval(waitPublished);
+      for (const p of pushers.values()) p.start();
+    }
+  }, 500);
 }
 
 function waitForRelay(url, timeoutMs) {
