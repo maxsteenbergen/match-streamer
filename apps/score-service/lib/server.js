@@ -108,6 +108,14 @@ export class Server {
       const age = st.match.feedLastEventAt ? (Date.now() - Date.parse(st.match.feedLastEventAt)) / 1000 : null;
       return this._json(res, { clients: this.clients.size, feedAgeSec: age, mode: st.match.mode });
     }
+    if (p === '/api/stream-status') {
+      // Stream-supervisor state (runDir/stream-status.json, written every
+      // ~10 s). null when the supervisor isn't running or the file is being
+      // rewritten (torn read) — the status page shows a fallback line.
+      try {
+        return this._json(res, JSON.parse(await readFile(join(this.opts.runDir, 'stream-status.json'), 'utf8')));
+      } catch { return this._json(res, null); }
+    }
     if (p === '/api/match-info') {
       return this._json(res, this.opts.store.getSelectedMatch?.() ?? null);
     }

@@ -103,6 +103,40 @@ These cost an evening to learn — do not relearn them at the venue:
    filtergraph is collapsing to a couple of unique fps — look for a pacing
    input (the `-re` audio input bug above) before anything else.
 
+## Debian-arm64 dry run / ingest specifics (verified on a UTM VM, 2026-12-10)
+
+Provisioning a Debian arm64 VM as a Pi stand-in (`provision.sh` targets
+Debian directly) catches deployment bugs before hardware exists — it did,
+five times. Verified there, applies to the Pi:
+
+1. **RTMPS works natively** on Debian's ffmpeg (GnuTLS build): both Twitch
+   and YouTube accepted direct `rtmps://` pushes from the appliance
+   pipeline — no stunnel needed. The stunnel sidecar stays a Mac/brew-only
+   workaround (brew ffmpeg's TLS verify is broken).
+2. **"Live but without data" = a wedged pusher.** If a platform shows the
+   session as live while no data flows, the pusher froze mid-write — check
+   for a hung ffmpeg (progress-stall watchdog kills it after 30 s since
+   2026-12-10; it then reconnects). Two historically overlapping causes,
+   both fixed: a progress-pipe fd mismatch (nobody read the pipe → ffmpeg
+   wedged writing its own status) and a missing output write timeout
+   (blocked forever sending to a half-closed ingest socket).
+3. **Twitch ingest throttle.** After an abnormal session end plus rapid
+   reconnect attempts, Twitch rejects subsequent handshakes from the same
+   key/source for a while (immediate TLS/RTMP close, on all ingest
+   servers). Remedy: stop pushing entirely for 15–30 min. Do not hammer.
+4. **Restart cooldown caveat:** `restartCooldownSec` spaces *retries*, but
+   a fresh supervisor start fires each destination's first attempt as soon
+   as the encoder produces output — it does not honor the cooldown. After
+   an abnormal session: stop the stream unit fully, wait out the cooldown,
+   then start. (Persistent last-session tracking is planned.)
+5. **systemd watchdog units need heartbeats.** `WatchdogSec=30` makes
+   systemd SIGABRT the service every 30 s unless it sends `WATCHDOG=1`.
+   The score service does this via `systemd-notify` (score-service.js);
+   do NOT add WatchdogSec to other units without implementing a heartbeat.
+6. **Status page:** `/api/stream-status` (added 2026-12-10) feeds the
+   Stream card — encoder state, fps, dupFrames and per-destination
+   state. If it shows "niet beschikbaar", the supervisor isn't running.
+
 ## Raspberry Pi 5 + CSI camera notes (built 2026-12-10, hardware bring-up pending)
 
 The Pi rig uses the CSI camera (Camera Module 3 Wide / Zero cam OV5647 —

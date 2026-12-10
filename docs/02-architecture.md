@@ -138,8 +138,8 @@ State changes are appended to a timeline. `GET /api/events?delay=15` (SSE) serve
 
 Signals, all measured **from the stream itself** (no speed-test servers):
 - encoder `-progress`: `speed` (< 0.9 = falling behind), `dropped_frames` delta, `bitrate`, `dup_frames` (exposed as `dupFrames` in stream-status; healthy ≈ frozen after startup)
-- pusher ffmpeg progress: stalls/reconnects/errors
-- reconnect counts per destination
+- pusher ffmpeg progress: stalls/reconnects/errors; a pusher silent for 30 s is **killed and reconnected** (progress-stall watchdog — a hung ffmpeg cannot recover itself)
+- reconnect counts per destination; the local status page renders all of it live via `/api/stream-status`
 
 Policy: sustained congestion 20 s → one profile step down (high→balanced→low→emergency); stable at step-up threshold for 10 min → step up. A destination that keeps failing is **shed** (dropped, status shown on the status page, retried after cooldown). Stepping the bitrate down/up restarts only the encoder (~2 s glitch) — pushers and overlay are untouched.
 
@@ -151,14 +151,21 @@ Policy: sustained congestion 20 s → one profile step down (high→balanced→l
   (`anullsrc` filter) — deliberately NOT a `-re`-paced lavfi input, which
   collides with the overlay PNG pipe and collapses the filtergraph to ~2
   unique fps (details in the venue runbook).
-- **Transport via stunnel sidecar** (Mac rig; Pi provision to match):
-  local RTMP `:19351` → TLS `:443` → `a.rtmp.youtube.com`. Rationale: brew
-  ffmpeg's RTMPS TLS verify is broken, and plain RTMP to Google `:1935` is
-  unreliable on some networks (silently discarded at the ingest).
+- **Transport: direct RTMPS on Linux.** Debian-arm64 ffmpeg (GnuTLS) pushes
+  to Twitch and YouTube RTMPS natively — no tunnel needed (verified on the
+  VM dry run, 2026-12-10). The stunnel sidecar (`:19351`) is a Mac/brew-only
+  workaround for brew ffmpeg's broken TLS verify; `mac-stream.sh` starts it
+  there. Twitch pushes direct everywhere.
 - **Restart cooldown**: ≥5 min between YouTube session restarts.
 - **Key handling**: keys load once at supervisor start; a rotated key needs a
   restart, and a stale key is silently discarded by the ingest ("no data"
   with a perfectly healthy encoder).
+- **Pusher resilience** (per-destination ffmpeg remuxers, independent
+  reconnect): `rw_timeout` on input AND output (a blocked write to a
+  half-closed ingest socket otherwise hangs forever — zombie "pushing"), a
+  30 s progress-stall watchdog in the supervisor kills hung pushers, and
+  pusher exits log their captured stderr (redacted). Persisted-failure
+  destinations are shed and retried after a cooldown.
 
 ## Risks & edge cases
 
