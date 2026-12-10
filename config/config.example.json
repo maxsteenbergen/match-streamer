@@ -40,7 +40,7 @@
     "height": 1080,
     "fps": 30,
     "format": "mjpeg",
-    "_comment": "USB webcam capture. 1080p MJPEG downscaled to 720p output gives slightly better sharpness; fall back to 1280x720 / yuyv422 if the cam misbehaves. For testing on a non-Pi machine: {\"mode\":\"lavfi-test\"} or {\"mode\":\"file\",\"path\":\"/path/test.mp4\"}."
+    "_comment": "USB webcam capture. 1080p MJPEG downscaled to 720p output gives slightly better sharpness; fall back to 1280x720 / yuyv422 if the cam misbehaves. For a Pi CSI camera use {\"mode\":\"rpicam\",\"width\":1536,\"height\":864,\"fps\":30,\"extraArgs\":[...]} — the supervisor runs rpicam-vid and pipes the frames (optional bin/extraArgs; add AWB/exposure locks for 50 Hz gyms). For testing on a non-Pi machine: {\"mode\":\"lavfi-test\"} or {\"mode\":\"file\",\"path\":\"/path/test.mp4\"}."
   },
   "audio": {
     "enabled": true,
@@ -69,7 +69,7 @@
     "_comment": "mode 'chromium' pipes PNG frames into ffmpeg. For an ultra-low-CPU box use overlay.mode='drawtext' (score.txt, no Chromium)."
   },
   "relay": {
-    "url": "rtmp://127.0.0.1:8000/aspasia/live"
+    "url": "rtmp://127.0.0.1:8000/aspasia"
   },
   "destinations": {
     "youtube": {

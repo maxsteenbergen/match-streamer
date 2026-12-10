@@ -37,8 +37,8 @@
     "url": "http://127.0.0.1:8080/overlay?delay=15&static=1",
     "chromiumBin": "chromium"
   },
-  "output": { "mode": "single", "url": "rtmp://127.0.0.1:8000/aspasia/live" },
-  "relay": { "url": "rtmp://127.0.0.1:8000/aspasia/live" },
+  "output": { "mode": "single", "url": "rtmp://127.0.0.1:8000/aspasia" },
+  "relay": { "url": "rtmp://127.0.0.1:8000/aspasia" },
   "destinations": { "youtube": { "enabled": false }, "twitch": { "enabled": false } },
   "adapt": { "windowCount": 2, "stepUpWindows": 30, "shedAfterFails": 6, "shedCooldownSec": 120 }
 }

@@ -64,6 +64,7 @@ The device runs an entire match with **zero inbound connectivity**: it only need
 | Encoder speed < 0.9 in status | CPU saturated → profile steps down automatically; consider `h264_v4l2m2m` (Pi 4) or lower capture resolution |
 | 429 in journal | you're hammering: check no second instance of score-service is running; the client cools down by itself |
 | Twitch shed repeatedly | venue upload < dual requirement → set `distribution: "single"` or `startProfile: "balanced"` |
+| Pushers can't connect / MediaMTX rejects publish | relay URL must be exactly `rtmp://127.0.0.1:8000/aspasia` — the last URL segment IS the MediaMTX path name; `…/aspasia/live` is a different (unconfigured) path (verified 2026-12-10, see `deploy/mediamtx.yml`) |
 
 ## YouTube-specific notes (verified on the Mac rig, 2026-11-14)
 
@@ -101,3 +102,34 @@ These cost an evening to learn — do not relearn them at the venue:
    Healthy = near-frozen after startup (~100). Climbing ~29/s means the
    filtergraph is collapsing to a couple of unique fps — look for a pacing
    input (the `-re` audio input bug above) before anything else.
+
+## Raspberry Pi 5 + CSI camera notes (built 2026-12-10, hardware bring-up pending)
+
+The Pi rig uses the CSI camera (Camera Module 3 Wide / Zero cam OV5647 —
+either works; pick per config), not a USB webcam:
+
+1. **Input mode `rpicam`.** CSI sensors are raw-Bayer devices; ffmpeg cannot
+   read them directly. The supervisor runs `rpicam-vid` as a co-process that
+   does the ISP conversion and pipes raw YUV420 frames into the encoder
+   (config: `input.mode: "rpicam"`, `width/height/fps`, optional `bin` and
+   `extraArgs`). Capturing at 1536×864 keeps the full wide FOV; the encoder
+   scales to 1280×720. Switching cameras = config edit only (compare with the
+   SAME scene, same output settings).
+2. **Camera process lifecycle.** `rpicam-vid` runs with `--timeout 0` until
+   killed; if it dies the encoder is restarted with it (same pattern as the
+   overlay renderer). The `aspasia` user needs the `video` and `render`
+   groups (`provision.sh` sets this up).
+3. **50 Hz gym flicker** cannot use the UVC `power_line_frequency` control.
+   Instead lock the exposure to a multiple of 10 ms via `extraArgs`, e.g.
+   `"extraArgs": ["--shutter", "10000", "--awb", "auto"]` — tune in the
+   actual venue.
+4. **NoIR color cast.** Both cameras are IR-filter-free → washed-out/pink
+   colors under visible light. libcamera AWB compensates most of it; if a
+   venue still fights you, clip an IR-cut filter in front of the lens or add
+   white-balance correction in the encoder chain.
+5. **Frame-size stability rule (found via "Non-monotonic DTS" churn):** every
+   frame on the overlay pipe must have the SAME dimensions. The renderer's
+   startup frame is therefore full-size transparent (not 1×1), and the
+   encoder pins `-video_size` for the overlay input — a mid-stream size
+   change re-initializes the filtergraph and restarts the silent-audio
+   branch from pts 0. Keep this invariant if touching either side.

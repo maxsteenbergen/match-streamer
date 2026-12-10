@@ -64,11 +64,11 @@
   },
   "output": {
     "mode": "single",
-    "url": "rtmp://127.0.0.1:8000/aspasia/live"
+    "url": "rtmp://127.0.0.1:8000/aspasia"
   },
-  "_comment_output": "single → local MediaMTX. Watch live with: ffplay rtmp://127.0.0.1:8000/aspasia/live. For a pure file test use: {\"mode\":\"single\",\"url\":\"/tmp/aspasia-home-test.flv\"} — no relay needed.",
+  "_comment_output": "single → local MediaMTX. Watch live with: ffplay rtmp://127.0.0.1:8000/aspasia. For a pure file test use: {\"mode\":\"single\",\"url\":\"/tmp/aspasia-home-test.flv\"} — no relay needed.",
   "relay": {
-    "url": "rtmp://127.0.0.1:8000/aspasia/live"
+    "url": "rtmp://127.0.0.1:8000/aspasia"
   },
   "destinations": {
     "youtube": {

@@ -13,5 +13,8 @@ webrtc: no
 srt: no
 
 paths:
+  # Publisher URL: rtmp://127.0.0.1:8000/aspasia — the trailing "/aspasia" IS
+  # the path name. "…/aspasia/live" would be a DIFFERENT path ("aspasia/live"),
+  # which this file does not configure → publish rejected (verified 2026-12-10).
   aspasia:
     source: publisher

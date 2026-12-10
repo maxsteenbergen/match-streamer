@@ -46,7 +46,7 @@ open http://127.0.0.1:8080/status
 A Fedora VM runs the exact Pi pipeline (`v4l2` + ALSA + Chromium). Full recipe with
 a ready-made config in **`docs/03-test-plan.md` § 3b**; config template: `config/config.home-test.json`.
 Short version: RPM-Fusion ffmpeg + chromium + MediaMTX, three terminals (score-service →
-MediaMTX → stream-supervisor), watch `ffplay rtmp://127.0.0.1:8000/aspasia/live`.
+MediaMTX → stream-supervisor), watch `ffplay rtmp://127.0.0.1:8000/aspasia`.
 
 
 With a fake camera and a local encode (needs ffmpeg):

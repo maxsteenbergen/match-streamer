@@ -12,6 +12,9 @@
 //
 // Capture inputs (config.input.mode):
 //   v4l2         Linux: /dev/video… (+ separate ALSA audio input)
+//   rpicam       Linux: Pi CSI camera — rpicam-vid co-process pipes raw
+//                YUV420 frames; the supervisor owns that process and hands
+//                its stdout to ffmpeg as `pipe:<fd>` (see stream-supervisor).
 //   avfoundation macOS: FaceTime camera (+ optional its microphone, one input)
 //   file / lavfi-test  test sources (no camera needed)
 
@@ -91,14 +94,29 @@ export function buildEncoderArgs(opts) {
       audioIndex = 1;
       overlayIndex = 2;
     }
+  } else if (i.mode === 'rpicam') {
+    // Pi CSI camera via the rpicam-vid co-process: raw YUV420 frames on a
+    // pipe fd. Size/format/framerate come from argv, so ffmpeg binds the
+    // input WITHOUT any data — no first-frame wait needed here (unlike the
+    // overlay image2pipe input, which must be fed before the filtergraph
+    // binds). The supervisor spawns/paces/owns the rpicam-vid process.
+    if (i.fd == null) throw new Error("rpicam: supervisor must provide input.fd (the rpicam-vid stdout pipe)");
+    args.push(
+      '-f', 'rawvideo',
+      '-pixel_format', 'yuv420p',
+      '-video_size', `${i.width}x${i.height}`,
+      '-framerate', String(i.fps || FPS),
+      '-thread_queue_size', '32',
+      '-i', `pipe:${i.fd}`,
+    );
   } else if (i.mode === 'file') {
     args.push('-re', '-stream_loop', '-1', '-i', i.path);
   } else if (i.mode === 'lavfi-test') {
     args.push('-re', '-f', 'lavfi', '-i', `testsrc2=size=${OUTPUT_W}x${OUTPUT_H}:rate=${FPS}`);
   } else throw new Error(`unknown input mode ${i.mode}`);
 
-  // (v4l2 path: separate ALSA audio input, when configured)
-  if (i.mode === 'v4l2' && audio.enabled !== false && audio.device) {
+  // (v4l2 / rpicam path: separate ALSA audio input, when configured)
+  if ((i.mode === 'v4l2' || i.mode === 'rpicam') && audio.enabled !== false && audio.device) {
     args.push(
       '-f', 'alsa',
       '-ar', String(audio.sampleRate || 48000),
@@ -117,6 +135,13 @@ export function buildEncoderArgs(opts) {
     args.push(
       '-f', 'image2pipe',
       '-framerate', String(opts.overlay.fps || 5),
+      // Pin the stream parameters in argv. Without -video_size the PNG
+      // dimensions are only known when the first frame arrives → ffmpeg
+      // re-initializes the filtergraph at that point → the anullsrc audio
+      // branch restarts from pts 0 → "Queue input is backward in time" /
+      // "Non-monotonic DTS" churn on the audio track. The renderer always
+      // emits OUTPUT_W×OUTPUT_H PNGs, so the size is statically known.
+      '-video_size', `${OUTPUT_W}x${OUTPUT_H}`,
       // PNG frame-threading in ffmpeg 9 fails to report decoder progress →
       // the filtergraph stalls on the overlay input. Single-threaded decode
       // of the (small, static) overlay frames costs nothing and fixes it.

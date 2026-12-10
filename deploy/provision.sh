@@ -37,6 +37,8 @@ chmod +x /opt/mediamtx/mediamtx
 
 echo "==> User & directories"
 id -u "$APP_USER" >/dev/null 2>&1 || useradd --system --home "$INSTALL_DIR" --shell /usr/sbin/nologin "$APP_USER"
+# CSI camera access for rpicam-vid (video) and the ISP/dma-heap (render).
+usermod -aG video,render "$APP_USER" 2>/dev/null || true
 mkdir -p "$INSTALL_DIR" "$ETC_DIR" "$STATE_DIR" "$RUN_DIR" "$STATE_DIR/captures" /opt/aspasia/models
 cp -a "$REPO_DIR/apps" "$INSTALL_DIR/"
 # Only deploy/scripts is needed at runtime (watchdog, camera setup, dry-run);

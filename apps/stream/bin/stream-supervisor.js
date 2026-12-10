@@ -89,7 +89,7 @@ async function readConfig(path) {
       audio: { enabled: true, device: null, denoiser: 'afftdn' },
       encoder: { type: 'libx264', preset: 'veryfast' },
       overlay: { mode: 'none' },
-      output: { mode: 'single', url: 'rtmp://127.0.0.1:8000/aspasia/live' },
+      output: { mode: 'single', url: 'rtmp://127.0.0.1:8000/aspasia' },
       destinations: {},
     };
   }
@@ -198,6 +198,53 @@ function stopRenderer() {
   if (rendererProc) { const p = rendererProc; rendererProc = null; p.kill('SIGTERM'); }
 }
 
+// ---------------- camera co-process (Pi CSI: rpicam-vid) ----------------
+// libcamera sensors are not readable by ffmpeg directly (raw Bayer device),
+// so rpicam-vid runs as a co-process doing the ISP conversion and streams
+// raw YUV420 frames on its stdout, which the encoder reads as a rawvideo
+// pipe input. Same ownership pattern as the overlay renderer: spawn → feed
+// → restart on exit, with the encoder restarted alongside on pipe loss.
+let camProc = null;
+let camRestarting = false;
+
+function startCamera() {
+  if (cfg.input?.mode !== 'rpicam') return null;
+  const i = cfg.input;
+  const bin = i.bin || 'rpicam-vid';
+  const args = [
+    '--width', String(i.width || 1536),
+    '--height', String(i.height || 864),
+    '--framerate', String(i.fps || 30),
+    '--timeout', '0', // run until killed (the default 5 s would end the feed)
+    '--nopreview',
+    '--output', '-',
+    ...(i.extraArgs || []), // e.g. exposure/AWB locks for 50 Hz gyms
+  ];
+  logger.info(`starting camera co-process: ${bin} ${i.width}x${i.height}@${i.fps || 30}`);
+  camProc = spawn(bin, args, { stdio: ['ignore', 'pipe', 'inherit'] });
+  camProc.on('error', (err) => {
+    logger.error(`rpicam-vid spawn failed: ${err.message}`);
+    camProc = null;
+    if (!stopping) setTimeout(startCamera, 5000);
+  });
+  camProc.on('exit', (code) => {
+    logger.warn(`rpicam-vid exited (${code}) — restarting it and the encoder`);
+    camProc = null;
+    if (!stopping && !camRestarting) {
+      camRestarting = true;
+      setTimeout(() => {
+        camRestarting = false;
+        stopEncoder(); // encoder's camera pipe got EOF; restart to reconnect
+      }, 1000);
+    }
+  });
+  return camProc;
+}
+
+function stopCamera() {
+  if (camProc) { const p = camProc; camProc = null; p.kill('SIGTERM'); }
+}
+
 // ---------------- encoder ----------------
 async function startEncoder() {
   const profile = state.profile;
@@ -207,16 +254,27 @@ async function startEncoder() {
     // No destinations: local sink only (home test / dry run).
     output = cfg.output?.url
       ? { mode: 'single', url: cfg.output.url }
-      : { mode: 'relay', url: cfg.relay?.url || 'rtmp://127.0.0.1:8000/aspasia/live' };
+      : { mode: 'relay', url: cfg.relay?.url || 'rtmp://127.0.0.1:8000/aspasia' };
   } else {
     output = { mode: cfg.output?.mode || 'relay', ...outputArgs() };
   }
 
-  // Overlay: renderer owns fd 3 (PNG frames); progress goes to fd 4.
   const overlay = cfg.overlayRenderer && cfg.overlayRenderer.mode !== 'none'
-    ? { mode: 'pipe', fd: 3, fps: cfg.overlayRenderer.fps || 5 }
+    ? { mode: 'pipe', fps: cfg.overlayRenderer.fps || 5 }
     : (cfg.overlay || { mode: 'none' });
-  const progressFd = overlay.mode === 'pipe' ? 4 : 3;
+
+  // fd layout (spawn stdio index = fd number):
+  //   overlay + camera: fd3 = overlay PNG frames, fd4 = camera YUV frames, fd5 = progress
+  //   camera only:      fd3 = camera YUV frames, fd4 = progress
+  //   overlay only:     fd3 = overlay PNG frames, fd4 = progress
+  //   none:             fd3 = progress
+  const camPipe = cfg.input?.mode === 'rpicam';
+  let overlayFd = null, camFd = null, progressFd;
+  if (camPipe && overlay.mode === 'pipe') { overlayFd = 3; camFd = 4; progressFd = 5; }
+  else if (camPipe) { camFd = 3; progressFd = 4; }
+  else if (overlay.mode === 'pipe') { overlayFd = 3; progressFd = 4; }
+  else progressFd = 3;
+
   if (overlay.mode === 'pipe') {
     if (!rendererProc) startRenderer(); // first, so its stdout can feed fd 3
     // Wait for the renderer's first frame before spawning ffmpeg so the
@@ -234,23 +292,40 @@ async function startEncoder() {
     rendererReady = true;
   }
 
+  // Camera pipe: NO first-frame wait. ffmpeg binds a rawvideo input purely
+  // from argv (-video_size / -pixel_format / -framerate), so a slow camera
+  // start only delays the first frame instead of failing the filtergraph
+  // bind. Never peek at this stream: a consumed 'data' chunk would shift
+  // the fixed-size YUV frame alignment permanently.
+  if (camPipe) {
+    if (!camProc) startCamera();
+    if (!camProc) {
+      logger.warn('rpicam-vid could not be started — retrying');
+      setTimeout(() => startEncoder().catch(() => {}), 5000);
+      return;
+    }
+  }
+
   const encArgs = buildEncoderArgs({
     profile,
     encoder: cfg.encoder,
-    input: cfg.input,
+    input: camPipe ? { ...cfg.input, fd: camFd } : cfg.input,
     audio: cfg.audio,
-    overlay,
+    overlay: overlay.mode === 'pipe' ? { ...overlay, fd: overlayFd } : overlay,
     output,
     progressFd,
   });
 
   logger.info(`starting encoder: profile=${profile} → ${dests.map((d) => d.name).join(', ') || 'local sink'}`);
-  // fd 0-2 = std; fd 3 = PNG frames (renderer stdout) when pipe overlay;
-  // fd 4 = progress pipe. ffmpeg gets `-progress pipe:<progressFd>`.
-  const stdio = overlay.mode === 'pipe'
-    ? ['ignore', 'ignore', 'inherit', 'pipe', 'pipe']
-    : ['ignore', 'ignore', 'inherit', 'pipe'];
-  if (overlay.mode === 'pipe' && rendererProc) stdio[3] = rendererProc.stdout; // fd3 = frames from renderer
+  // fd 0-2 = std; pipe fds per the layout above (frame pipes from the
+  // owning co-process, progress from a fresh pipe). ffmpeg gets
+  // `-progress pipe:<progressFd>`.
+  const stdio = ['ignore', 'ignore', 'inherit'];
+  for (let f = 3; f <= progressFd; f++) {
+    if (f === camFd) stdio[f] = camProc.stdout;               // raw YUV frames
+    else if (f === overlayFd) stdio[f] = rendererProc.stdout; // PNG frames
+    else stdio[f] = 'pipe';                                    // -progress
+  }
   encoderProc = spawn('ffmpeg', encArgs, { stdio });
   encoderProgress = { speed: 1, fps: 0, bitrateKbps: 0, dropped: 0, dupFrames: 0, outTimeSec: 0 };
   dropBase = 0;
@@ -287,6 +362,9 @@ async function startEncoder() {
       // The renderer's stdout pipe broke with the encoder (EPIPE mutes it) —
       // restart the renderer too so the next attempt gets frames.
       stopRenderer();
+      // Same for the camera co-process: its pipe died with the encoder, so
+      // the next encoder run needs a fresh rpicam-vid on a fresh pipe.
+      stopCamera();
       setTimeout(() => startEncoder().catch(() => {}), 2000); // auto-recover
     }
     writeStatus();
@@ -301,6 +379,7 @@ function stopEncoder() {
 function stopAll() {
   stopEncoder();
   stopRenderer();
+  stopCamera();
 }
 
 // ---------------- destinations ----------------
@@ -316,7 +395,7 @@ function outputArgs() {
     if (!d) throw new Error('no destination enabled');
     return { url: destUrl(d) };
   }
-  return { url: cfg.relay?.url || 'rtmp://127.0.0.1:8000/aspasia/live' };
+  return { url: cfg.relay?.url || 'rtmp://127.0.0.1:8000/aspasia' };
 }
 
 function destUrl(d) {
@@ -353,7 +432,7 @@ class Pusher {
 
     this.attempts++;
     this.set('connecting', `attempt ${this.attempts}`);
-    const pullUrl = cfg.relay?.url || 'rtmp://127.0.0.1:8000/aspasia/live';
+    const pullUrl = cfg.relay?.url || 'rtmp://127.0.0.1:8000/aspasia';
     this.proc = spawn('ffmpeg', buildPusherArgs({
       relayUrl: pullUrl, destUrl: url, progressFd: 4,
     }), { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] }); // fd4 = progress

@@ -123,10 +123,14 @@ function writeFrame(buf) {
   try { process.stdout.write(buf); } catch { /* downstream gone */ }
 }
 
-// Startup: emit an immediate 1×1 transparent PNG so the overlay pts clock
-// starts at t≈0 instead of stalling the whole filtergraph for chromium's
-// warmup (~2 s of primary frames would otherwise be CFR-duplicated).
-// The overlay chain scales it up; it is fully transparent.
+// Startup: emit an immediate FULL-SIZE transparent PNG so the overlay pts
+// clock starts at t≈0 instead of stalling the whole filtergraph for
+// chromium's warmup (~2 s of primary frames would otherwise be
+// CFR-duplicated). The frame MUST be W×H, not a 1×1 placeholder: image2pipe
+// renegotiates the stream (and re-initializes the filtergraph, restarting
+// the anullsrc audio branch from pts 0 → "Non-monotonic DTS" churn) when a
+// frame's dimensions differ from the previous one. All frames in the stream
+// must share one size. The overlay chain scales it; it is fully transparent.
 function crc32(buf) {
   let c, table = crc32.table;
   if (!table) {
@@ -149,10 +153,10 @@ function pngChunk(type, data) {
 }
 function makeTransparentPng() {
   const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(1, 0); ihdr.writeUInt32BE(1, 4); // 1×1
+  ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4); // full frame size
   ihdr[8] = 8; ihdr[9] = 6; // 8-bit RGBA
-  // raw scanline: filter byte 0 + one RGBA pixel (0,0,0,0)
-  const idat = deflateSync(Buffer.from([0, 0, 0, 0, 0]));
+  // raw scanlines: per row filter byte 0 + W fully transparent RGBA pixels
+  const idat = deflateSync(Buffer.alloc(H * (1 + W * 4))); // all zeros
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     pngChunk('IHDR', ihdr), pngChunk('IDAT', idat), pngChunk('IEND', Buffer.alloc(0)),
