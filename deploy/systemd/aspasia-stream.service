@@ -15,7 +15,12 @@ Nice=-8
 LimitMEMLOCK=64M
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/run/aspasia
+# /run/aspasia: status file. /var/lib/aspasia: chromium user-data dir +
+# captures (overlayRenderer.userDataDir points there).
+ReadWritePaths=/run/aspasia /var/lib/aspasia
+# chromium and fontconfig want a writable HOME; /opt/aspasia is read-only
+# under ProtectSystem=strict.
+Environment=HOME=/var/lib/aspasia
 ProtectHome=yes
 PrivateTmp=yes
 

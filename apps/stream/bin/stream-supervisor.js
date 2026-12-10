@@ -136,8 +136,8 @@ async function writeStatus() {
       bitrateKbps: encoderProgress.bitrateKbps,
     },
     destinations: Object.fromEntries(Object.entries(state.destinations).map(([k, v]) => [k, {
-      ok: v.state === 'live' || v.state === 'pushing',
-      state: v.state, detail: v.detail, attempts: v.attempts,
+      ok: v.stateName === 'live' || v.stateName === 'pushing',
+      state: v.stateName, detail: v.detail, attempts: v.attempts,
     }])),
     stepDowns,
   };
@@ -176,6 +176,8 @@ function startRenderer() {
     '--fps', String(cfg.overlayRenderer.fps || 5),
   ];
   if (cfg.overlayRenderer.chromiumBin) args.push('--chromium-bin', cfg.overlayRenderer.chromiumBin);
+  // Hardened-unit chromium needs a writable data dir (see renderer notes).
+  if (cfg.overlayRenderer.userDataDir) args.push('--user-data-dir', cfg.overlayRenderer.userDataDir);
   logger.info(`starting overlay renderer (${cfg.overlayRenderer.chromiumBin || 'chromium'})`);
   rendererReady = false;
   rendererProc = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'inherit'] });

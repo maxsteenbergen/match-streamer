@@ -25,6 +25,13 @@ const _parsed = parseArgs({
     url: { type: 'string', default: 'http://127.0.0.1:8080/overlay?delay=15&static=1' },
     fps: { type: 'string', default: '30' },
     'chromium-bin': { type: 'string' },
+    // Explicit chromium user-data dir. Needed when chromium runs under a
+    // hardened systemd unit (ProtectSystem=strict): the default data dir
+    // under $HOME is then on a read-only filesystem and chromium aborts
+    // with "Failed to create headless user data directory container".
+    // Point it at a path listed in the unit's ReadWritePaths (e.g.
+    // /var/lib/aspasia/chromium on the appliance). Unset = chromium default.
+    'user-data-dir': { type: 'string' },
     width: { type: 'string', default: '1280' },
     height: { type: 'string', default: '720' },
   },
@@ -44,6 +51,7 @@ const chromeArgs = [
   '--force-device-scale-factor=1',
   '--window-size=' + W + ',' + H,
   '--remote-debugging-port=0',
+  ...(args['user-data-dir'] ? ['--user-data-dir=' + args['user-data-dir']] : []),
   'about:blank',
 ];
 logger.info(`launching ${chromium}`);

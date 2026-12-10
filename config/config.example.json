@@ -66,7 +66,8 @@
     "mode": "chromium",
     "fps": 5,
     "url": "http://127.0.0.1:8080/overlay?delay=15&static=1",
-    "_comment": "mode 'chromium' pipes PNG frames into ffmpeg. For an ultra-low-CPU box use overlay.mode='drawtext' (score.txt, no Chromium)."
+    "userDataDir": "/var/lib/aspasia/chromium",
+    "_comment": "mode 'chromium' pipes PNG frames into ffmpeg. userDataDir: writable chromium data dir — REQUIRED under the hardened systemd unit (ProtectSystem=strict makes $HOME read-only; without a writable dir chromium aborts). For an ultra-low-CPU box use overlay.mode='drawtext' (score.txt, no Chromium)."
   },
   "relay": {
     "url": "rtmp://127.0.0.1:8000/aspasia"
