@@ -30,9 +30,13 @@ echo "==> MediaMTX (single MIT-licensed binary, arm64/amd64)"
 ARCH="$(dpkg --print-architecture)"
 case "$ARCH" in arm64|armhf|amd64) ;; *) echo "unsupported arch $ARCH"; exit 1;; esac
 MTX_VERSION="$(curl -fsSL https://api.github.com/repos/bluenviron/mediamtx/releases/latest | grep -oP '"tag_name":\s*"\K[^"]+')"
+# Asset names carry the tag verbatim (mediamtx_v1.22.1_linux_arm64.tar.gz);
+# older releases used an unprefixed version — try both spellings.
 mkdir -p /opt/mediamtx
-curl -fsSL "https://github.com/bluenviron/mediamtx/releases/download/${MTX_VERSION}/mediamtx_${MTX_VERSION#v}_linux_${ARCH}.tar.gz" \
-  | tar -xz -C /opt/mediamtx
+curl -fsSL "https://github.com/bluenviron/mediamtx/releases/download/${MTX_VERSION}/mediamtx_${MTX_VERSION}_linux_${ARCH}.tar.gz" \
+  | tar -xz -C /opt/mediamtx \
+  || curl -fsSL "https://github.com/bluenviron/mediamtx/releases/download/${MTX_VERSION}/mediamtx_${MTX_VERSION#v}_linux_${ARCH}.tar.gz" \
+       | tar -xz -C /opt/mediamtx
 chmod +x /opt/mediamtx/mediamtx
 
 echo "==> User & directories"
