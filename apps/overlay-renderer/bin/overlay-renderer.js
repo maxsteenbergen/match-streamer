@@ -182,8 +182,28 @@ await send('Page.enable');// Transparent stage: without this, screencast flatten
 // background and the camera feed would be hidden behind an opaque frame.
 await send('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } });
 await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: false });
-await send('Page.navigate', { url: args.url });
-await sleep(1500); // let the page connect its SSE and render the first state
+// Navigate + VERIFY the overlay page actually loaded. The page is served by
+// score-service, and at boot the stream unit can start while it is still
+// binding: a refused connection leaves chromium's error page on screen —
+// which screencast would then put on air forever. Retry until the overlay
+// DOM exists; the transparent startup frame keeps flowing meanwhile, so the
+// encoder never sees garbage.
+await send('Runtime.enable');
+for (;;) {
+  await send('Page.navigate', { url: args.url });
+  await sleep(1500); // let the page connect its SSE and render the first state
+  let ready = false;
+  try {
+    const r = await send('Runtime.evaluate', {
+      expression: "!!document.getElementById('stage') && !!document.getElementById('scoreboard')",
+      returnByValue: true,
+    });
+    ready = !!r?.result?.value;
+  } catch { /* evaluate failed: page not loaded yet */ }
+  if (ready) break;
+  logger.warn(`overlay page not ready (${args.url}) — retrying in 2 s`);
+  await sleep(2000);
+}
 await send('Page.startScreencast', { format: 'png', everyNthFrame: 1, maxWidth: W, maxHeight: H });
 
 logger.info(`streaming overlay frames to stdout (${W}x${H} PNG, paced ${RESEND_MS}ms resend)`);

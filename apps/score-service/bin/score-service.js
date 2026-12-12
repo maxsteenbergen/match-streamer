@@ -302,6 +302,10 @@ const server = new Server({
   baseUrl: cfg.nevobo.baseUrl,
   userAgent,
   club: cfg.nevobo.club || null,
+  // Boot-time auto-preselection: pick the club's nearest upcoming HOME match
+  // by team priority (H/D alternating by index, then non-H/D by second
+  // letter). Set match.autoSelect: false to disable.
+  autoSelect: cfg.match?.autoSelect !== false,
   resolver,
   store: {
     getState: () => state,
@@ -338,6 +342,10 @@ const server = new Server({
 });
 
 await server.listen();
+
+// Boot-time auto-preselection: fire and forget — it fetches the club
+// programme (15 s timeout) and never blocks the API or the watchdog.
+server.autoSelectOnBoot().catch((e) => logger.warn(`auto-select failed: ${e.message}`));
 
 // systemd watchdog heartbeat. The unit declares WatchdogSec=30, which makes
 // systemd SIGABRT the process if it never sends WATCHDOG=1 — without this

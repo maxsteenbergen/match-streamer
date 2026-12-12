@@ -72,6 +72,7 @@ export async function fetchProgramme({ baseUrl, clubCode, userAgent, timeoutMs =
       const teams = teamsFromTitle(title);
       if (!teams.home && !teams.away) continue;
       const venueMatch = desc && desc.match(/Speellocatie:\s*([^,]+(?:,\s*[^,]+)*?),?\s*(?:$|Hal\s)/);
+      const courtMatch = desc && desc.match(/\bveld\s*(\d+)/i);
       out.push({
         code: codeFromDescription(desc),           // null for toernooien — not selectable
         home: teams.home,
@@ -80,6 +81,7 @@ export async function fetchProgramme({ baseUrl, clubCode, userAgent, timeoutMs =
         startsAt: startsAt.toISOString(),
         status,                                     // gepland | gespeeld | vervallen | …
         venue: venueMatch ? venueMatch[1].trim() : null,
+        court: courtMatch ? `veld ${courtMatch[1]}` : null,
         permalink: link,
         // Home = the club's own name appears as the FIRST (home) team in the title.
         atHome: clubLc ? (teams.home || '').toLowerCase().includes(clubLc) : true,

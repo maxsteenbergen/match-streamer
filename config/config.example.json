@@ -12,9 +12,10 @@
     "_comment": "UI auth: set ASPASIA_UI_PASSWORD in /etc/aspasia/secrets.env (HTTP Basic, user 'aspasia') to protect /manual, /admin and write endpoints. Prefer env over server.password here."
   },
   "match": {
-    "_comment": " EITHER metadataUrl OR components. The /live URL is derived by appending '/live'. This example is a real match (AMVJ-Martinus HS 2 vs Aspasia HS 3, Nieuwe Bankrashal Amstelveen).",
+    "_comment": " EITHER metadataUrl OR components. The /live URL is derived by appending '/live'. autoSelect: on boot with no selection, preselect the club's nearest upcoming HOME match by team priority — H/D teams alternating by index (HS 1, DS 1, HS 2, DS 2, …), then non-H/D teams by second letter + index (MB1 < MC1, MB2 < XC1). Set false to disable; manual selection always wins once made.",
     "metadataUrl": null,
-    "components": null
+    "components": null,
+    "autoSelect": true
   },
   "nevobo": {
     "baseUrl": "https://api.nevobo.nl",

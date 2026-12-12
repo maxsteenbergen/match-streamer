@@ -52,6 +52,15 @@ const els = {
 // Scoreboard (selected match) — driven by SSE state events.
 // ===========================================================================
 
+// Belt & suspenders for the boot race: the renderer verifies the page load,
+// but if SSE never delivers a state (service wedged/restarting at the wrong
+// moment), reload — EventSource retries only its own connection, not the
+// page. Guard: only reload once, 20 s after load.
+let gotState = false;
+const pageWatchdog = setTimeout(() => {
+  if (!gotState) location.reload();
+}, 20000);
+
 let prev = { a: null, b: null };
 
 function render(s) {
@@ -119,6 +128,8 @@ function connect() {
   const url = `/api/events?delay=${delay}`;
   const es = new EventSource(url);
   es.addEventListener('state', (ev) => {
+    gotState = true;
+    clearTimeout(pageWatchdog);
     try { render(JSON.parse(ev.data)); } catch (e) { console.error('bad state event', e); }
   });
   es.onerror = () => {

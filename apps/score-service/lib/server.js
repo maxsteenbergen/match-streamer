@@ -123,31 +123,37 @@ export class Server {
     this._json(res, { error: 'not found' }, 404);
   }
 
+  // ---- programme fetch with a 60 s cache (shared by /api/matches and
+  // the boot-time auto-preselection) ----
+  async _programme() {
+    const club = this.opts.club;
+    if (!club?.code) throw new Error('no club configured (config.nevobo.club.code)');
+    if (!this._programmeCache.data || Date.now() - this._programmeCache.at > 60000) {
+      if (!this._programmeCache.inflight) {
+        this._programmeCache.inflight = fetchProgramme({
+          baseUrl: this.opts.baseUrl,
+          clubCode: club.code,
+          userAgent: this.opts.userAgent,
+          clubName: club.name,
+        }).then((data) => {
+          this._programmeCache = { at: Date.now(), data, inflight: null };
+        }).catch((e) => {
+          this._programmeCache.inflight = null;
+          throw e;
+        });
+      }
+      await this._programmeCache.inflight;
+    }
+    return partitionProgramme(this._programmeCache.data);
+  }
+
   // ---- GET /api/matches: club programme (single RSS request, 60 s cache) ----
   async _apiMatches(res) {
-    const club = this.opts.club;
-    if (!club?.code) return this._json(res, { error: 'no club configured (config.nevobo.club.code)' }, 500);
     try {
-      if (!this._programmeCache.data || Date.now() - this._programmeCache.at > 60000) {
-        if (!this._programmeCache.inflight) {
-          this._programmeCache.inflight = fetchProgramme({
-            baseUrl: this.opts.baseUrl,
-            clubCode: club.code,
-            userAgent: this.opts.userAgent,
-            clubName: club.name,
-          }).then((data) => {
-            this._programmeCache = { at: Date.now(), data, inflight: null };
-          }).catch((e) => {
-            this._programmeCache.inflight = null;
-            throw e;
-          });
-        }
-        await this._programmeCache.inflight;
-      }
-      const parts = partitionProgramme(this._programmeCache.data);
+      const parts = await this._programme();
       const selected = this.opts.store.getSelectedMatch?.();
       return this._json(res, {
-        club: club.name || club.code,
+        club: this.opts.club.name || this.opts.club.code,
         generatedAt: new Date().toISOString(),
         selectedCode: selected?.code ?? null,
         now: parts.now, soon: parts.soon, later: parts.later,
@@ -155,6 +161,69 @@ export class Server {
     } catch (e) {
       logger.error('/api/matches failed', e);
       return this._json(res, { error: `programme unavailable: ${e.message}` }, e.status === 429 ? 429 : 502);
+    }
+  }
+
+  // ---- boot-time auto-preselection (plug-in-and-go) ------------------------
+  // selection.json is intentionally NOT persisted across reboots, so a box
+  // locked away overnight boots with an empty selection. Auto-select picks
+  // the club's nearest upcoming HOME match by team priority:
+  //   1. H/D-prefixed teams by index, alternating H before D within the same
+  //      index: HS 1, DS 1, HS 2, DS 2, HS 3, DS 3, HS 4, DS 4, …
+  //   2. teams NOT prefixed H/D, ranked by second letter then index
+  //      (MB1 < MC1, MB2 < XC1)
+  // Ties break on earliest start time. Never overrides a manual selection;
+  // leaves the box idle when no home match is upcoming (better an honest
+  // "Team A/Team B" than the wrong match). Set match.autoSelect: false to
+  // disable.
+  async autoSelectOnBoot() {
+    if (this.opts.autoSelect === false) return;
+    if (this.opts.store.getSelectedMatch?.()) return;
+    let parts;
+    try {
+      parts = await this._programme();
+    } catch (e) {
+      logger.warn(`auto-select: programme unavailable (${e.message}) — leaving selection empty`);
+      return;
+    }
+    const pool = [...(parts.now || []), ...(parts.soon || []), ...(parts.later || [])]
+      .filter((m) => m.code && m.atHome && m.status !== 'vervallen');
+    if (!pool.length) {
+      logger.info('auto-select: no upcoming home matches — leaving selection empty');
+      return;
+    }
+    const norm = (t) => String(t || '').toUpperCase().replace(/[^A-Z0-9 ]/g, '').trim();
+    const clubN = norm(this.opts.club?.name);
+    // Team suffix = club name stripped off the home team name, e.g.
+    // "Aspasia HS 1" → "HS 1", "Aspasia MB1" → "MB1".
+    const suffixOf = (m) => {
+      const h = norm(m.home);
+      return clubN && h.startsWith(clubN) ? h.slice(clubN.length).trim() : h;
+    };
+    const rank = (m) => {
+      const sfx = suffixOf(m);
+      // Team index = the TRAILING number ("HS 1" → 1, "MB1" → 1) — not
+      // "everything after the first letter" ("DS 3" would read as S3).
+      const idx = parseInt((sfx.match(/(\d+)\D*$/) || [])[1] || '99', 10);
+      const c1 = sfx[0] || 'Z', c2 = sfx[1] || 'Z';
+      if ('HD'.includes(c1)) return [0, idx, c1 === 'H' ? 0 : 1]; // HS before DS per index
+      // non-H/D: SECOND LETTER first (MB2 < XC1), then index, then first
+      return [1, 0, c2, idx, c1];
+    };
+    pool.sort((a, b) => {
+      const ra = rank(a), rb = rank(b);
+      for (let i = 0; i < ra.length; i++) {
+        if (ra[i] !== rb[i]) return typeof ra[i] === 'string' ? (ra[i] < rb[i] ? -1 : 1) : ra[i] - rb[i];
+      }
+      return new Date(a.startsAt) - new Date(b.startsAt); // tie: earliest start
+    });
+    const pick = pool[0];
+    logger.info(`auto-select ranking: ${pool.slice(0, 3).map((m) => `${suffixOf(m)} (${m.startsAt.slice(0, 10)})`).join(' > ')}`);
+    try {
+      await this.opts.store.onSelectMatch(pick.code);
+      logger.info(`auto-selected "${pick.label}" on ${pick.venue ?? '?'}`);
+    } catch (e) {
+      logger.warn(`auto-select of ${pick.code} failed: ${e.message}`);
     }
   }
 
