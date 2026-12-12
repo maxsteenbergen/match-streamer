@@ -134,6 +134,17 @@ body[data-preview="1"] .stage {
   text-align: left;
 }
 
+/* Lag disclaimer under the score rows. The overlay's score deliberately
+   trails real time (scoreDelaySec) so delayed viewers don't see the score
+   before the action; delivery latency also differs per platform. Tell the
+   viewer once, quietly. */
+.sb-note {
+  padding: 3px 14px 7px;
+  font-size: 11px;
+  line-height: 1.25;
+  color: rgba(238, 240, 244, 0.55);
+}
+
 /* ---------- bottom news ticker ---------- */
 .ticker {
   position: absolute;
