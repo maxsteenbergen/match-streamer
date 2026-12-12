@@ -139,8 +139,8 @@ body[data-preview="1"] .stage {
    before the action; delivery latency also differs per platform. Tell the
    viewer once, quietly. */
 .sb-note {
-  padding: 3px 14px 7px;
-  font-size: 11px;
+  padding: 4px 14px 9px;
+  font-size: 16px;
   line-height: 1.25;
   color: rgba(238, 240, 244, 0.55);
 }
