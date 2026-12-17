@@ -237,7 +237,12 @@ async function refreshTicker() {
     const d = await r.json();
     const selected = d.selectedCode;
     const all = [...(d.now || []), ...(d.soon || []), ...(d.later || []), ...(d.past || [])];
-    const others = all.filter((m) => m.code && m.code !== selected);
+    // Static strip = MATCHES OF THE DAY only: today's live/finished/upcoming.
+    // The old marquee fed the whole programme (incl. 66 played matches + a
+    // week ahead) — unbounded for a one-line strip.
+    const today = new Date().toDateString();
+    const others = all
+      .filter((m) => m.code && m.code !== selected && new Date(m.startsAt).toDateString() === today);
 
     // Keep previously fetched live data so scores never flicker away mid-cycle.
     const prior = new Map(tickerMatches.map((m) => [m.code, m]));
@@ -268,12 +273,13 @@ function renderTicker(matches) {
   track.innerHTML = '';
   if (!matches.length) return;
 
-  // Static strip, no marquee: one pass of match items, live matches first.
-  // Paints happen only when the data changes — the compositor stays idle
-  // between updates, keeping chromium near-idle (verified 2026-12-17).
+  // Static strip, no marquee: one pass of match items, live matches first,
+  // capped at 10 (a tournament day otherwise overflows the clip). Paints
+  // happen only when the data changes — the compositor stays idle between
+  // updates, keeping chromium near-idle (verified 2026-12-17).
   const seq = document.createElement('span');
   seq.className = 'ticker-seq';
-  for (const m of [...matches].sort((x, y) => phaseRank(x) - phaseRank(y))) {
+  for (const m of [...matches].sort((x, y) => phaseRank(x) - phaseRank(y)).slice(0, 10)) {
     const copy = document.createElement('span');
     copy.className = 'ticker-copy';
     for (const p of buildParts(m)) {
