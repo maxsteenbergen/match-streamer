@@ -22,6 +22,7 @@ Chromium ─┘        (headless, HTML/CSS scoreboard)
 | Architecture (diagram, data model, risks) | `docs/02-architecture.md` |
 | Test plan | `docs/03-test-plan.md` |
 | Configuration reference (every knob) | `docs/06-configuration.md` |
+| Local recording plan (parked) | `docs/07-recording-plan.md` |
 | Venue setup runbook | `docs/04-venue-runbook.md` |
 | Assumptions & open questions | `docs/05-assumptions.md` |
 | Provisioning + systemd units + relay config + scripts | `deploy/` |
