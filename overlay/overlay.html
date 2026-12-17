@@ -35,6 +35,12 @@
          (i.e. web/logo.svg or web/logo.png). Hidden when neither exists. -->
     <img id="club-logo" class="club-logo" src="/assets/logo.svg" alt="">
     <div id="ticker" class="ticker"><div id="ticker-track" class="ticker-track"></div></div>
+    <!-- Compositor heartbeat: with scoreboard+ticker hidden (open-stream mode)
+         the page is static and CDP screencast produces NO frames (it only
+         samples on paint) — the overlay stream would stay transparent forever,
+         logo included (verified 2026-12-17). overlay.js nudges this 1 px
+         element once per resend tick to force a real paint. -->
+    <div id="keepalive" class="keepalive"></div>
   </div>
   <script src="/overlay/overlay.js"></script>
 </body>

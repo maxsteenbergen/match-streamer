@@ -183,3 +183,13 @@ body[data-preview="1"] .stage {
   from { transform: translateX(0); }
   to { transform: translateX(-50%); }
 }
+
+/* Compositor heartbeat — see overlay.html/overlay.js. Plain (non-promoted) so
+   the JS mutation causes a real main-thread paint, which screencast samples. */
+.keepalive {
+  position: absolute;
+  top: 0; left: 0;
+  width: 1px; height: 1px;
+  opacity: 0.01;
+  pointer-events: none;
+}

@@ -91,6 +91,24 @@ function send(method, params = {}) {
   ws.send(JSON.stringify({ id, method, params }));
   return new Promise((res, rej) => pending.set(id, { res, rej }));
 }
+
+// Chromium wedge watchdog (verified 2026-12-17): the headless chromium can
+// hang silently — the page freezes (DOM, timers, screencast) while this node
+// keeps re-sending the LAST frame, freezing the on-air scoreboard forever.
+// The page cannot detect its own hang, so heartbeat from here: every 5 s a
+// trivial Runtime.evaluate; ANY incoming CDP message (answer or screencast
+// frame) proves the browser is pumping. 10 s of total silence → exit; the
+// supervisor restarts renderer + encoder (~10 s stream blip).
+let lastCdpTrafficAt = Date.now();
+ws.on('message', () => { lastCdpTrafficAt = Date.now(); });
+setInterval(() => {
+  try { ws.send(JSON.stringify({ id: ++msgId, method: 'Runtime.evaluate', params: { expression: '1' } })); }
+  catch { process.exit(2); } // CDP socket dead
+  if (Date.now() - lastCdpTrafficAt > 10000) {
+    logger.error('chromium not answering CDP heartbeat — restarting renderer');
+    process.exit(2);
+  }
+}, 5000);
 ws.on('message', (data) => {
   const msg = JSON.parse(data);
   if (msg.id && pending.has(msg.id)) {
@@ -204,6 +222,11 @@ for (;;) {
   logger.warn(`overlay page not ready (${args.url}) — retrying in 2 s`);
   await sleep(2000);
 }
+// everyNthFrame stays 1: captures follow the page's REAL paints, and the
+// page guarantees one paint per resend tick via the keepalive element in
+// overlay.js (compositor-only CSS animations do NOT trigger captures —
+// verified Pi 5, 2026-12-17: a static page produced zero frames). The CPU
+// fix for the old 60 Hz flood is the reduced paint rate, not the sample rate.
 await send('Page.startScreencast', { format: 'png', everyNthFrame: 1, maxWidth: W, maxHeight: H });
 
 logger.info(`streaming overlay frames to stdout (${W}x${H} PNG, paced ${RESEND_MS}ms resend)`);

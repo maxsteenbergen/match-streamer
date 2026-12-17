@@ -52,19 +52,37 @@ const els = {
 // Scoreboard (selected match) — driven by SSE state events.
 // ===========================================================================
 
-// Belt & suspenders for the boot race: the renderer verifies the page load,
-// but if SSE never delivers a state (service wedged/restarting at the wrong
-// moment), reload — EventSource retries only its own connection, not the
-// page. Guard: only reload once, 20 s after load.
+// Belt & suspenders for the boot race and beyond: the renderer verifies the
+// page load, but an EventSource can also wedge later (verified 2026-12-17).
+// Reload when (a) no state arrived within 20 s of page load, or (b) the SSE
+// connection has been in error/reconnect state for >15 s. NOTE: quiet-match
+// silence (no state CHANGES for a while) is normal and must NOT reload —
+// a hung page is caught by the overlay-renderer's CDP heartbeat instead.
 let gotState = false;
-const pageWatchdog = setTimeout(() => {
-  if (!gotState) location.reload();
-}, 20000);
+let loadedAt = Date.now();
+let sseBrokenSince = 0;
+setInterval(() => {
+  const bootRace = !gotState && Date.now() - loadedAt > 20000;
+  const sseDead = sseBrokenSince && Date.now() - sseBrokenSince > 15000;
+  if (bootRace || sseDead) location.reload();
+}, 5000);
 
 let prev = { a: null, b: null };
 
 function render(s) {
-  els.sb.classList.remove('hidden');
+  // Open-stream mode (no match selected / deselected): NO scoreboard and NO
+  // ticker — a fake "Team A 0-0 Team B" on a live open stream would be worse
+  // than none, and the ticker's Nevobo probing is pointless without a match.
+  const open = s.match?.mode === 'none';
+  el('ticker')?.classList.toggle('hidden', open); // idempotent; covers the first render
+  if (open !== openStream) {
+    openStream = open;
+    if (open) { tickerMatches = []; updateTicker(); }
+    else refreshTicker();
+  }
+  const showSb = !open;
+  els.sb.classList.toggle('hidden', !showSb);
+  if (!showSb) return;
 
   const setsWon = s.setsWon || { a: 0, b: 0 };
   renderRow('a', s, setsWon);
@@ -124,16 +142,34 @@ function setScore(elm, val, side) {
   prev[side] = val;
 }
 
+// Compositor heartbeat: force one REAL (main-thread) paint per resend tick so
+// CDP screencast keeps producing captures even when nothing else changes —
+// otherwise the encoder composites the last transparent startup frame forever
+// (logo/scoreboard invisible; verified 2026-12-17 in open-stream mode).
+// Compositor-only CSS animations do NOT trigger screencast captures, so this
+// must be a real style mutation: a 1 px element nudged left/right each tick.
+const kaEl = document.getElementById('keepalive');
+let kaPhase = 0;
+// 100 ms = 10 paints/s: cheap (1 px damage) and ≥ the paced resend rate for
+// any sane overlayRenderer.fps. (RESEND_MS lives in the node renderer, not here.)
+if (kaEl) setInterval(() => {
+  kaPhase = 1 - kaPhase;
+  kaEl.style.left = kaPhase + 'px';
+}, 100);
+
 function connect() {
   const url = `/api/events?delay=${delay}`;
   const es = new EventSource(url);
   es.addEventListener('state', (ev) => {
     gotState = true;
-    clearTimeout(pageWatchdog);
+    sseBrokenSince = 0;
     try { render(JSON.parse(ev.data)); } catch (e) { console.error('bad state event', e); }
   });
+  es.onopen = () => { sseBrokenSince = 0; };
   es.onerror = () => {
     // EventSource reconnects automatically; keep the last state on screen.
+    // Persistent failure (dead service) → the watchdog reloads.
+    if (!sseBrokenSince) sseBrokenSince = Date.now();
   };
 }
 
@@ -147,6 +183,9 @@ const TICKER_REFRESH_MS = 45000; // full refresh cycle (list + live scores)
 
 let tickerMatches = [];          // [{code, home, away, startsAt, phase, live}]
 let lastTickerJson = null;
+// Open-stream mode (no match selected): the ticker is hidden and its Nevobo
+// programme/live probing stops entirely.
+let openStream = true;           // assumed until the first state event says otherwise
 
 // Phase order: playing first, then upcoming, then the rest.
 const PHASE_RANK = { now: 0, soon: 1, later: 2, past: 3 };
@@ -192,6 +231,7 @@ async function fetchLive(code) {
 }
 
 async function refreshTicker() {
+  if (openStream) return;
   try {
     const r = await fetch('/api/matches');
     if (!r.ok) return;
