@@ -178,7 +178,6 @@ function connect() {
 // calls (one per match; the service gates and spaces them at Nevobo).
 // ===========================================================================
 
-const TICKER_SPEED_PX_S = 90;   // scroll pace: content px per second
 const TICKER_REFRESH_MS = 45000; // full refresh cycle (list + live scores)
 
 let tickerMatches = [];          // [{code, home, away, startsAt, phase, live}]
@@ -255,8 +254,8 @@ async function refreshTicker() {
 }
 
 function updateTicker() {
-  // Only touch the DOM when data actually changed: rebuilding on every SSE
-  // event would restart the marquee animation each point (jumping text).
+  // Only touch the DOM when data actually changed: the strip is STATIC (no
+  // marquee) so re-rendering is only needed when the underlying data moved.
   const json = JSON.stringify(tickerMatches);
   if (json === lastTickerJson) return;
   lastTickerJson = json;
@@ -269,36 +268,23 @@ function renderTicker(matches) {
   track.innerHTML = '';
   if (!matches.length) return;
 
-  const mkSeq = () => {
-    const seq = document.createElement('span');
-    seq.className = 'ticker-seq';
-    for (const m of matches) {
-      const copy = document.createElement('span');
-      copy.className = 'ticker-copy';
-      for (const p of buildParts(m)) {
-        const node = document.createElement('span');
-        node.className = p.cls; // class names already carry the tk- prefix
-        node.textContent = p.text;
-        copy.appendChild(node);
-      }
-      seq.appendChild(copy);
+  // Static strip, no marquee: one pass of match items, live matches first.
+  // Paints happen only when the data changes — the compositor stays idle
+  // between updates, keeping chromium near-idle (verified 2026-12-17).
+  const seq = document.createElement('span');
+  seq.className = 'ticker-seq';
+  for (const m of [...matches].sort((x, y) => phaseRank(x) - phaseRank(y))) {
+    const copy = document.createElement('span');
+    copy.className = 'ticker-copy';
+    for (const p of buildParts(m)) {
+      const node = document.createElement('span');
+      node.className = p.cls; // class names already carry the tk- prefix
+      node.textContent = p.text;
+      copy.appendChild(node);
     }
-    return seq;
-  };
-
-  // Build ONE half of the loop, wide enough to fill the viewport so the
-  // translateX(-50%) animation never shows a gap, then duplicate that half.
-  track.appendChild(mkSeq());
-  const viewport = track.parentElement?.clientWidth || 1280;
-  const seqW = track.firstElementChild.getBoundingClientRect().width;
-  const reps = Math.max(1, Math.ceil(viewport / Math.max(seqW, 1)));
-  for (let i = 1; i < reps; i++) track.appendChild(mkSeq());
-  const n = track.childNodes.length;
-  for (let i = 0; i < n; i++) track.appendChild(track.childNodes[i].cloneNode(true));
-
-  // Duration from actual content width → same visual speed for 3 or 30 items.
-  const halfW = seqW * reps;
-  track.style.animationDuration = `${Math.max(10, Math.round(halfW / TICKER_SPEED_PX_S))}s`;
+    seq.appendChild(copy);
+  }
+  track.appendChild(seq);
 }
 
 function initTicker() {

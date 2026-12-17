@@ -161,11 +161,9 @@ body[data-preview="1"] .stage {
 }
 .ticker-track {
   display: flex;
-  flex: none;             /* never shrink: width must be the content width */
-  width: max-content;     /* translateX(-50%) = exactly one loop half */
+  width: 100%;
+  justify-content: center; /* static strip: centred, no marquee */
   white-space: nowrap;
-  will-change: transform;
-  animation: ticker-scroll 45s linear infinite; /* duration overridden inline */
 }
 .ticker-seq { display: inline-flex; align-items: baseline; }
 .ticker-copy {
@@ -179,10 +177,6 @@ body[data-preview="1"] .stage {
 .tk-score { font-weight: 400; font-size: 13px; color: var(--muted); }
 .tk-set { font-weight: 600; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; margin-right: 10px; }
 .tk-final { font-weight: 700; font-size: 18px; color: var(--sb-fg); font-variant-numeric: tabular-nums; }
-@keyframes ticker-scroll {
-  from { transform: translateX(0); }
-  to { transform: translateX(-50%); }
-}
 
 /* Compositor heartbeat — see overlay.html/overlay.js. Plain (non-promoted) so
    the JS mutation causes a real main-thread paint, which screencast samples. */
