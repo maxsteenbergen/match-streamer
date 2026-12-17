@@ -236,14 +236,18 @@ logger.info(`streaming overlay frames to stdout (${W}x${H} PNG, paced ${RESEND_M
 // one interval.
 
 function pacedResendLoop() {
+  // Drift-corrected pacing with CATCH-UP: each tick owns one frame slot at
+  // exactly RESEND_MS spacing on the monotonic schedule; a late tick fires
+  // immediately (setTimeout 0) so the average rate is exactly the nominal
+  // one. NEVER resync-drop slots: every shed slot is a permanent frame-count
+  // deficit vs the encoder's count-based overlay pts — it showed up on air
+  // as scoreboard lag ratcheting ~2.5 min/hour (verified 2026-12-17).
   let next = Date.now();
   const tick = () => {
     if (!stdoutOk) return;
     writeFrame(lastFrame);
     next += RESEND_MS;
-    const wait = next - Date.now();
-    if (wait > RESEND_MS) next = Date.now(); // fell far behind: resync, don't burst forever
-    setTimeout(tick, Math.max(0, wait));
+    setTimeout(tick, Math.max(0, next - Date.now()));
   };
   tick();
 }

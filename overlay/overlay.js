@@ -271,6 +271,9 @@ function renderTicker(matches) {
   const track = el('ticker-track');
   if (!track) return;
   track.innerHTML = '';
+  // No content (no other matches today): hide the whole bar — an empty black
+  // backdrop serves nobody.
+  el('ticker').classList.toggle('hidden', !matches.length);
   if (!matches.length) return;
 
   // Static strip, no marquee: one pass of match items, live matches first,

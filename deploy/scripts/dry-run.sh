@@ -7,7 +7,6 @@
 # Assumes /etc/aspasia/config.json is set up and stream keys are in secrets.
 set -euo pipefail
 MODE="${1:-local}"
-BASE="http://127.0.0.1:8080"
 RUN_DIR="/run/aspasia"
 
 case "$MODE" in

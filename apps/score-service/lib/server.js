@@ -4,7 +4,8 @@
 
 import { createServer } from 'node:http';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
-import { dirname, join, normalize, resolve } from 'node:path';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { dirname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fetchProgramme, partitionProgramme } from './programme.js';
 import { mapLivescoreEvent } from './mapping/nevobo.js';
@@ -34,6 +35,7 @@ export class Server {
   constructor(opts) {
     this.opts = opts;
     this.password = opts.auth?.password || process.env.ASPASIA_UI_PASSWORD || null;
+    this.insecure = !!opts.auth?.insecure;
     this.clients = new Set(); // SSE subscribers: {res, delaySec, lastSent}
     this.httpServer = null;
     this._programmeCache = { at: 0, data: null, inflight: null };
@@ -43,7 +45,15 @@ export class Server {
   }
 
   listen() {
-    const { host = '0.0.0.0', port = 8080 } = this.opts;
+    let { host = '0.0.0.0', port = 8080 } = this.opts;
+    // Fail closed: without a password the write endpoints would be open to the
+    // whole LAN. Bind to localhost only unless the operator opts out
+    // explicitly (--insecure) — the venue runbook requires the password.
+    if (!this.password && !this.insecure && host !== '127.0.0.1' && host !== 'localhost') {
+      host = '127.0.0.1';
+      logger.warn('no ASPASIA_UI_PASSWORD set — binding to 127.0.0.1 ONLY; '
+        + 'set the password in secrets.env or pass --insecure for LAN access');
+    }
     return new Promise((resolve, reject) => {
       this.httpServer = createServer((req, res) => {
         this._route(req, res).catch((e) => {
@@ -51,6 +61,8 @@ export class Server {
           try { this._json(res, { error: 'internal error' }, 500); } catch { /* sent */ }
         });
       });
+      this.httpServer.headersTimeout = 10000;
+      this.httpServer.requestTimeout = 30000;
       this.httpServer.once('error', reject);
       this.httpServer.listen(port, host, resolve);
     });
@@ -313,7 +325,8 @@ export class Server {
 
   // ---- POST /api/select {code}: resolve + start the livescore feed ---------
   async _apiSelect(req, res) {
-    const body = await this._readJson(req);
+    const body = await this._readJson(req, res);
+    if (body === null) return;
     const code = body?.code || null;
     if (!code) return this._json(res, { error: 'body must be {"code":"H3E-DB"}' }, 400);
     try {
@@ -336,7 +349,8 @@ export class Server {
   }
 
   async _apiManual(req, res) {
-    const body = await this._readJson(req);
+    const body = await this._readJson(req, res);
+    if (body === null) return;
     if (!body?.type) return this._json(res, { error: 'body must be {"type": ...}' }, 400);
     try {
       const state = this.opts.store.onManual(body);
@@ -367,7 +381,8 @@ export class Server {
         });
         return res.end(JSON.stringify({ error: 'authentication required' }));
       }
-      const body = await this._readJson(req);
+      const body = await this._readJson(req, res);
+    if (body === null) return;
       if (typeof body?.enabled !== 'boolean') {
         return this._json(res, { error: 'body must be {"enabled": true|false}' }, 400);
       }
@@ -400,7 +415,8 @@ export class Server {
   // ---- POST /api/inject {raw}: feed one captured raw livescore event into
   // the running service (replay.js target; see docs/03-test-plan.md).
   async _apiInject(req, res) {
-    const body = await this._readJson(req);
+    const body = await this._readJson(req, res);
+    if (body === null) return;
     if (body?.raw == null) return this._json(res, { error: 'body must be {"raw": <event>}' }, 400);
     const out = this.opts.store.onInject?.(body.raw);
     if (!out?.ok) return this._json(res, out ?? { ok: false, error: 'inject not supported' }, 400);
@@ -435,18 +451,38 @@ export class Server {
     try { [user, pass] = Buffer.from(m[1], 'base64').toString('utf8').split(/:(.+)/, 2); }
     catch { return false; }
     if (user !== 'aspasia') return false;
-    // constant-time-ish compare
-    const a = Buffer.from(String(pass));
-    const b = Buffer.from(String(this.password));
-    return a.length === b.length && a.equals(b);
+    // constant-time: hash first so the compare can't leak length or content
+    const a = createHash('sha256').update(String(pass)).digest();
+    const b = createHash('sha256').update(String(this.password)).digest();
+    return timingSafeEqual(a, b);
   }
 
-  _readJson(req) {
+  // Reads and parses a JSON request body. Resolves null (after answering
+  // 413/400) when the body is over the size limit or not valid JSON — callers
+  // must check and bail. Resolves {} for an empty body.
+  _readJson(req, res, limit = 1e6) {
     return new Promise((resolve) => {
       let body = '';
-      req.on('data', (c) => { body += c; if (body.length > 1e6) req.destroy(); });
-      req.on('end', () => { try { resolve(body ? JSON.parse(body) : {}); } catch { resolve({}); } });
-      req.on('error', () => resolve({}));
+      let done = false;
+      const finish = (fn) => { if (!done) { done = true; fn(); } };
+      req.on('data', (c) => {
+        body += c;
+        if (body.length > limit) finish(() => {
+          res.writeHead(413, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: 'body too large' }));
+          req.destroy();
+          resolve(null);
+        });
+      });
+      req.on('end', () => finish(() => {
+        try { resolve(body ? JSON.parse(body) : {}); }
+        catch {
+          res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: 'invalid JSON' }));
+          resolve(null);
+        }
+      }));
+      req.on('error', () => finish(() => resolve(null)));
     });
   }
 
@@ -459,10 +495,13 @@ export class Server {
   async _static(res, path) {
     const safe = normalize(path);
     // Serve only from the configured roots: the pages' static dirs (web/,
-    // overlay/) plus the assets dir, wherever it is configured.
+    // overlay/) plus the assets dir, wherever it is configured. The sep
+    // suffix matters: a plain startsWith would also accept a sibling dir
+    // ('/opt/aspasia/web-evil' starts with '/opt/aspasia/web').
     const assetsRoot = this.opts.assetsDir ? resolve(this.opts.assetsDir) : null;
-    if (!safe.startsWith(WEB_ROOT) && !safe.startsWith(OVERLAY_ROOT) &&
-        !(assetsRoot && safe.startsWith(assetsRoot))) {
+    const under = (root, p) => p === root || p.startsWith(root + sep);
+    if (!under(WEB_ROOT, safe) && !under(OVERLAY_ROOT, safe) &&
+        !(assetsRoot && under(assetsRoot, safe))) {
       return this._json(res, { error: 'forbidden' }, 403);
     }
     try {

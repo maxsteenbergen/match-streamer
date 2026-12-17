@@ -21,6 +21,8 @@ Chromium ─┘        (headless, HTML/CSS scoreboard)
 | Recommendation memo (pipeline + distribution decision, comparison, bandwidth, licences) | `docs/01-memo.md` |
 | Architecture (diagram, data model, risks) | `docs/02-architecture.md` |
 | Test plan | `docs/03-test-plan.md` |
+| Configuration reference (every knob) | `docs/06-configuration.md` |
+| Local recording plan (parked) | `docs/07-recording-plan.md` |
 | Venue setup runbook | `docs/04-venue-runbook.md` |
 | Assumptions & open questions | `docs/05-assumptions.md` |
 | Provisioning + systemd units + relay config + scripts | `deploy/` |
@@ -36,9 +38,9 @@ Chromium ─┘        (headless, HTML/CSS scoreboard)
 ```bash
 node --test "tests/*.test.js"                                     # unit tests
 node apps/score-service/bin/score-service.js --source mock --delay 2 &
-open http://127.0.0.1:8080/overlay?preview=1&delay=2               # live scoreboard
+open "http://127.0.0.1:8080/overlay?preview=1&delay=2"               # live scoreboard
 open http://127.0.0.1:8080/manual                                 # score it yourself
-open http://127.0.0.1:8080/status
+open "http://127.0.0.1:8080/status"
 ```
 
 ## Home rehearsal on a Linux VM (recommended)

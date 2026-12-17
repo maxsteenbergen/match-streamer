@@ -8,5 +8,6 @@ node_modules/
 
 # Runtime artifacts
 *.flv
-*.mp4
-frame-check*.png
+
+# Third-party doc snapshots (stale, huge) — fetch from api.nevobo.nl instead
+Nevobo API.webarchive

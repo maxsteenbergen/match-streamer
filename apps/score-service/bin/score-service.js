@@ -42,6 +42,7 @@ const _parsed = parseArgs({
     'log-level': { type: 'string', default: 'info' },
     'run-dir': { type: 'string' },
     host: { type: 'string' },
+    insecure: { type: 'boolean', default: false },
     loop: { type: 'boolean', default: false },
   },
 });
@@ -325,7 +326,9 @@ const server = new Server({
   host: cfg.server.host,
   port: cfg.server.port,
   assetsDir: cfg.assetsDir,
-  auth: { password: cfg.server?.password || undefined }, // env ASPASIA_UI_PASSWORD is preferred (secrets.env)
+  // env ASPASIA_UI_PASSWORD is preferred (secrets.env); --insecure opts out of
+  // the fail-closed localhost binding when no password is set (dev only)
+  auth: { password: cfg.server?.password || undefined, insecure: !!args.insecure },
   runDir,
   baseUrl: cfg.nevobo.baseUrl,
   userAgent,

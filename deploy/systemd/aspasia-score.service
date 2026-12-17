@@ -20,6 +20,9 @@ ProtectSystem=strict
 ReadWritePaths=/run/aspasia /var/lib/aspasia
 ProtectHome=yes
 PrivateTmp=yes
+# hide other users' /proc — the ingest URL (stream key) lives in ffmpeg's args
+ProtectProc=invisible
+ProcSubset=pid
 Environment=NODE_OPTIONS=
 
 [Install]

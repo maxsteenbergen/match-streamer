@@ -1,7 +1,7 @@
 [Unit]
 Description=Aspasia stream supervisor (single encode + per-destination pushers)
-After=aspasia-score.service mediamtx.service
-Wants=aspasia-score.service mediamtx.service
+After=aspasia-score.service mediamtx.service network-online.target time-sync.target
+Wants=aspasia-score.service mediamtx.service network-online.target time-sync.target
 
 [Service]
 User=aspasia
@@ -23,6 +23,9 @@ ReadWritePaths=/run/aspasia /var/lib/aspasia
 Environment=HOME=/var/lib/aspasia
 ProtectHome=yes
 PrivateTmp=yes
+# hide other users' /proc — the ingest URL (stream key) lives in ffmpeg's args
+ProtectProc=invisible
+ProcSubset=pid
 
 [Install]
 WantedBy=multi-user.target
