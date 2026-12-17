@@ -536,7 +536,9 @@ class Pusher {
   }
 
   resume() {
-    if (!this.paused || this.stopped) return;
+    if (this.stopped) return;
+    // robust: handles both the flag-paused and display-only-paused states
+    if (this.proc) { this.paused = false; return; }
     this.paused = false;
     this.attempts = 0;
     this.reconnects = 0;
@@ -669,7 +671,11 @@ async function main() {
       if (liveEnabled) {
         for (const p of pushers.values()) p.start();
       } else {
-        for (const p of pushers.values()) p.set('paused', 'go-live off');
+        // pause() (not set()): the paused FLAG must be set, else the later
+        // go-live resume() is a no-op and the pushers stay paused forever
+        // (verified 2026-12-17: supervisor booted with go-live off, Ga live
+        // click never resumed).
+        for (const p of pushers.values()) p.pause();
       }
     }
   }, 500);
