@@ -45,7 +45,7 @@ export const GOP = FPS * 2; // 2 s keyframe interval — fits Twitch + YouTube
  *          // When disabled/unconfigured, a silent AAC track is emitted anyway
  *          // (YouTube Stream-now refuses to go live without an audio track).
  *   overlay: {mode:'pipe', fd} | {mode:'drawtext', textFile} | {mode:'none'},
- *   output: {mode:'single'|'relay', url} | {mode:'tee', urls:[…]},
+ *   output: {mode:'single'|'relay', url},  // relay = MediaMTX → per-destination pushers
  *   progressFd: number,
  * }
  */
@@ -199,18 +199,15 @@ export function buildEncoderArgs(opts) {
   );
 
   // ---- progress for the supervisor (global option, before output) ----
+  // filter_threads capped like x264 (see encodeVideo note): the scale/overlay
+  // filtergraph otherwise grabs all cores and starves the overlay chromium.
+  args.push('-filter_threads', '2');
   if (opts.progressFd != null) args.push('-progress', `pipe:${opts.progressFd}`, '-nostats');
   args.push('-loglevel', 'warning', '-hide_banner', '-y');
 
   // ---- output ----
   if (opts.output.mode === 'single' || opts.output.mode === 'relay') {
     args.push('-f', 'flv', opts.output.url);
-  } else if (opts.output.mode === 'tee') {
-    // tee muxer: one -f tee, then all slave specs (per-spec flv opts)
-    const specs = opts.output.urls
-      .map((u) => `[f=flv:onfail=ignore]${u}`)
-      .join('');
-    args.push('-f', 'tee', specs);
   } else throw new Error(`unknown output mode ${opts.output.mode}`);
   return args;
 }
@@ -227,7 +224,12 @@ function encodeVideo(args, encoder, kbps, tuneOverride) {
     // makes YouTube's Stream-now transcoder stutter with the scoreboard
     // compositing; verified 2026-11-14). undefined = fall back to config/`film`.
     const tune = tuneOverride === undefined ? (encoder?.tune || 'film') : tuneOverride;
+    // Cap encoder threads: x264 otherwise grabs all cores (verified Pi 5,
+    // 2026-12-17: load 12/4 cores → the overlay chromium gets starved and its
+    // screencast wedges, freezing the on-air scoreboard). 2 threads leaves
+    // headroom for chromium + camera ISP on the 4-core Pi 5.
     args.push('-c:v', 'libx264',
+      '-threads', '2',
       '-preset', encoder?.preset || 'veryfast',
       // NOTE: no nal-hrd=cbr here (filler-padded CBR stutters on YouTube with
       // mostly-static content; plain constrained VBR was smooth).

@@ -79,6 +79,13 @@ chmod 640 "$ETC_DIR/secrets.env"
 
 echo "==> systemd units"
 cp "$REPO_DIR"/deploy/systemd/*.service /etc/systemd/system/
+# Allow the score service (runs as aspasia) to start/stop the stream via the
+# admin go-live toggle. Tight: only these two units, no other privileges.
+cat > /etc/sudoers.d/aspasia-streamctl <<'SUDO'
+aspasia ALL=(root) NOPASSWD: /usr/bin/systemctl start aspasia-stream.service, /usr/bin/systemctl stop aspasia-stream.service, /usr/bin/systemctl start mediamtx.service, /usr/bin/systemctl stop mediamtx.service, /usr/bin/systemctl restart aspasia-stream.service, /usr/bin/systemctl restart mediamtx.service, /usr/bin/systemctl is-active aspasia-stream.service, /usr/bin/systemctl is-active mediamtx.service
+SUDO
+chmod 440 /etc/sudoers.d/aspasia-streamctl
+
 systemctl daemon-reload
 systemctl enable --now mediamtx.service aspasia-score.service aspasia-stream.service aspasia-watch.service
 

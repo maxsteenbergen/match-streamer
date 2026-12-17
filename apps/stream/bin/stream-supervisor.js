@@ -14,9 +14,9 @@
 //
 // Zero dependencies. Node >= 18.
 
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import net from 'node:net';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -57,13 +57,17 @@ const secretStrings = [
   ...Object.entries(secrets).filter(([k]) => k.startsWith('STREAM_KEY_')).map(([, v]) => v),
   ...Object.entries(process.env).filter(([k, v]) => k.startsWith('STREAM_KEY_') && v).map(([, v]) => v),
 ].filter((v) => v && v.length >= 8);
+/** Redact stream keys from a string. Used for logs AND stream-status.json —
+ *  ffmpeg prints the full ingest URL (key included) on connection failures,
+ *  and pusher stderr slices land in the status file + unauthenticated API. */
+function redact(s) {
+  let out = typeof s === 'string' ? s : String(s);
+  for (const k of secretStrings) out = out.split(k).join('<redacted>');
+  return out;
+}
 for (const stream of [process.stdout, process.stderr]) {
   const orig = stream.write.bind(stream);
-  stream.write = (chunk, ...rest) => {
-    let s = typeof chunk === 'string' ? chunk : chunk.toString();
-    for (const k of secretStrings) s = s.split(k).join('<redacted>');
-    return orig(s, ...rest);
-  };
+  stream.write = (chunk, ...rest) => orig(redact(typeof chunk === 'string' ? chunk : chunk.toString()), ...rest);
 }
 
 // ---------------- state ----------------
@@ -167,8 +171,27 @@ function waitForFirstFrame(stream, timeoutMs) {
   });
 }
 
-function startRenderer() {
+// Chromium orphans: if the renderer (or the whole unit) dies without reaping,
+// chromium keeps running detached (PPID 1) holding the profile SingletonLock —
+// every later chromium then exits 21 ("profile in use") and the renderer
+// crash-loops forever. Kill leftovers scoped to OUR profile path and clear
+// stale singleton links before every renderer start.
+function cleanupOrphanChromium(userDataDir) {
+  if (!userDataDir) return;
+  return new Promise((resolve) => {
+    // Only chromium instances carry `--user-data-dir=<path>` with '=' in their
+    // cmdline; the renderer node uses a space-separated form, so it never matches.
+    execFile('pkill', ['-9', '-f', `user-data-dir=${userDataDir}`], () => resolve());
+  }).then(() => Promise.all(
+    ['SingletonLock', 'SingletonCookie', 'SingletonSocket']
+      .map((f) => rm(join(userDataDir, f), { force: true }).catch(() => {})),
+  ));
+}
+
+async function startRenderer() {
   if (!cfg.overlayRenderer || cfg.overlayRenderer.mode === 'none') return null;
+  const profileDir = cfg.overlayRenderer.userDataDir;
+  if (profileDir) await cleanupOrphanChromium(profileDir);
   const script = new URL('../../overlay-renderer/bin/overlay-renderer.js', import.meta.url).pathname;
   const args = [
     script,
@@ -278,7 +301,7 @@ async function startEncoder() {
   else progressFd = 3;
 
   if (overlay.mode === 'pipe') {
-    if (!rendererProc) startRenderer(); // first, so its stdout can feed fd 3
+    if (!rendererProc) await startRenderer(); // first, so its stdout can feed fd 3
     // Wait for the renderer's first frame before spawning ffmpeg so the
     // image2pipe overlay input has data when the complex filtergraph binds
     // (cold start race → "Error binding filtergraph inputs" → ffmpeg exits).
@@ -418,16 +441,18 @@ class Pusher {
     this.detail = '';
     this.shedUntil = 0;
     this.stopped = false;
+    this.paused = false;
   }
 
   set(st, detail = '') {
-    this.stateName = st; this.detail = detail;
+    this.stateName = st;
+    this.detail = redact(detail); // detail can carry ffmpeg stderr (ingest URL + key)
     state.destinations[this.dest.name] = this;
     writeStatus();
   }
 
   start() {
-    if (this.stopped) return;
+    if (this.stopped || this.paused) return;
     const url = destUrl(this.dest);
     if (!url) { this.set('no-key', 'stream key missing'); scheduleRetry(this, 60000); return; }
     if (Date.now() < this.shedUntil) { this.set('shed', 'cooldown'); scheduleRetry(this, Math.max(1000, this.shedUntil - Date.now())); return; }
@@ -467,7 +492,7 @@ class Pusher {
     // half-closed ingest socket — see profiles.js rw_timeout note). Kill it;
     // the 'exit' handler reconnects.
     this.stallTimer = setInterval(() => {
-      if (this.stopped || !this.proc) return;
+      if (this.stopped || this.paused || !this.proc) return;
       if (Date.now() - this.lastProgressAt > 30000) {
         logger.warn(`pusher ${this.dest.name} progress stalled >30s — killing for reconnect`);
         this.proc.kill('SIGKILL'); // no graceful exit possible; it's stuck in a syscall
@@ -483,7 +508,7 @@ class Pusher {
     this.proc.on('exit', () => {
       clearInterval(this.stallTimer);
       this.proc = null;
-      if (this.stopped) return;
+      if (this.stopped || this.paused) return;
       this.reconnects = (this.reconnects || 0) + 1;
       // Include the captured stderr tail (redacted) — without it, "why did
       // the ingest drop us" is unanswerable (detail regex often misses).
@@ -500,10 +525,29 @@ class Pusher {
     clearInterval(this.stallTimer);
     this.proc?.kill('SIGTERM');
   }
+
+  pause() {
+    if (this.paused || this.stopped) return;
+    this.paused = true;
+    clearTimeout(retryTimers.get(this.dest.name));
+    clearInterval(this.stallTimer);
+    if (this.proc) { const p = this.proc; this.proc = null; p.kill('SIGTERM'); }
+    this.set('paused', 'go-live off');
+  }
+
+  resume() {
+    if (!this.paused || this.stopped) return;
+    this.paused = false;
+    this.attempts = 0;
+    this.reconnects = 0;
+    this.shedUntil = 0;
+    this.start();
+  }
 }
 
 const retryTimers = new Map();
 function scheduleRetry(pusher, ms) {
+  if (pusher.stopped || pusher.paused) return;
   // Per-destination restart cooldown (restartCooldownSec, default 0).
   // YouTube Stream-now needs >= 5 min between session restarts; reconnecting
   // sooner leaves the dashboard stuck on "Preparing stream".
@@ -577,8 +621,29 @@ function restartEncoderAtNewProfile() {
 
 // ---------------- main ----------------
 let stopping = false;
+let liveEnabled = true;
+
+async function readLiveEnabled() {
+  try {
+    const d = JSON.parse(await readFile(join(runDir, 'stream-live.json'), 'utf8'));
+    return d.enabled !== false;
+  } catch { return true; } // default ON (plug-in-and-go)
+}
+
+async function syncLiveEnabled() {
+  const next = await readLiveEnabled();
+  if (next === liveEnabled) return;
+  liveEnabled = next;
+  logger.info(`go-live ${liveEnabled ? 'ENABLED' : 'DISABLED'}`);
+  if (!liveEnabled) {
+    for (const p of pushers.values()) p.pause();
+  } else {
+    for (const p of pushers.values()) p.resume();
+  }
+}
 
 async function main() {
+  liveEnabled = await readLiveEnabled();
   // Ensure MediaMTX is up before the encoder starts pushing to it (best effort).
   await waitForRelay(cfg.relay?.url, 15000).catch(() => logger.warn('relay not confirmed; encoder will still start'));
 
@@ -601,9 +666,17 @@ async function main() {
   const waitPublished = setInterval(() => {
     if (encoderProgress.outTimeSec >= 2 || Date.now() - t0 > 30000) {
       clearInterval(waitPublished);
-      for (const p of pushers.values()) p.start();
+      if (liveEnabled) {
+        for (const p of pushers.values()) p.start();
+      } else {
+        for (const p of pushers.values()) p.set('paused', 'go-live off');
+      }
     }
   }, 500);
+
+  // Poll the go-live flag (toggled via admin UI). runDir is tmpfs so default
+  // is ON after reboot — preserving the plug-in-and-go safe ritual.
+  setInterval(() => { syncLiveEnabled().catch(() => {}); }, 5000);
 }
 
 function waitForRelay(url, timeoutMs) {
