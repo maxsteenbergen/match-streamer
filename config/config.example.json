@@ -3,8 +3,8 @@
   "app": {
     "name": "NevoboStreamer",
     "version": "1.0.0",
-    "contact": "stream@yourclub.nl",
-    "_comment": "Identifies all Nevobo API traffic: User-Agent = '<name>/<version> (<contact>)'."
+    "contact": "data@gvv-aspasia.nl",
+    "_comment": "Identifies all Nevobo API traffic: User-Agent = '<name>/<version> (<contact>)'. Nevobo support uses this to reach the operator before blocking anything."
   },
   "server": {
     "host": "0.0.0.0",
