@@ -57,6 +57,13 @@ All operator actions need the Basic-auth login (user `aspasia` + `ASPASIA_UI_PAS
 ## Remote access (respects the "no other dependencies" rule)
 
 - **Default/primary**: venue LAN. SSH (`ssh aspasia@<pi>.local`) and the web UI on port 8080. If the venue gives the Pi an isolated guest network, ask for port 22/8080 to be reachable from the club rep's device.
+- **Headless (recommended for the venue)**: boot to console and open the GUI only on demand — the desktop is unnecessary for the stream and costs memory/CPU headroom:
+  ```bash
+  sudo systemctl set-default multi-user.target   # headless from the next boot on
+  sudo systemctl isolate graphical.target        # open the DE on demand (VNC-ready)
+  sudo systemctl isolate multi-user.target       # close it again
+  ```
+  With the static overlay strip an idle desktop costs only ~2–5% CPU, so this is optional — but it is fewer moving parts. The web UI never needs a desktop.
 - If someone on the club board insists on controlling the box from outside the venue, the ONLY compliant options are **venue-side**: (a) venue forwards TCP 8080/22 with a strong password + key-only SSH, or (b) the club's own router runs WireGuard (both endpoints club-owned).
 - **OPTIONAL extra, flagged: Tailscale/Headscale/any tunnel service.** These violate the "no other dependencies" rule (third-party or self-hosted coordination). The system is deliberately NOT set up with them and is fully operable without them.
 
