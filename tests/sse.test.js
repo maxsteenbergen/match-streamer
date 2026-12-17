@@ -79,3 +79,20 @@ test('connectSSE receives events from a real text/event-stream response', async 
   assert.equal(got[1].data, '{"n":2}');
   server.close();
 });
+
+test('connectSSE calls onDone when the server closes the stream cleanly', async () => {
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('data: {"n":1}\n\n');
+    setTimeout(() => res.end(), 30); // clean close, no error
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+
+  const done = await new Promise((resolve) => {
+    const h = connectSSE(`http://127.0.0.1:${port}/`, { onDone: () => resolve(true) });
+    setTimeout(() => resolve(false), 2000); // hang = the bug this test pins
+  });
+  assert.equal(done, true);
+  server.close();
+});
