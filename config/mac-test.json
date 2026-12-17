@@ -1,5 +1,5 @@
 {
-  "_comment": "MAC CAMERA TEST — built-in FaceTime camera + mock score overlay, recorded to a local file. No stream keys, no external services. Play with: VLC or remux to mp4: ffmpeg -i /tmp/aspasia-cam-test.flv -c copy /tmp/aspasia-cam-test.mp4",
+  "_comment": "MAC CAMERA TEST — built-in FaceTime camera + mock score overlay, pushed LIVE to YouTube via the local stunnel TLS tunnel (see scripts/mac-stream.sh). Needs STREAM_KEY_YOUTUBE in .env and stunnel running. output.url below is unused while a destination is enabled (output.mode 'single' pushes to the first enabled destination).",
   "app": { "name": "NevoboStreamer", "version": "1.0.0", "contact": "you@example.com" },
   "runDir": "/tmp/aspasia-run",
   "input": {
@@ -11,7 +11,7 @@
     "_comment": "'0:none' = MacBook Pro Camera, no audio for this first test."
   },
   "audio": { "enabled": false },
-  "stream": { "startProfile": "balanced", "maxProfile": "high", "distribution": "single" },
+  "stream": { "startProfile": "balanced", "maxProfile": "high" },
   "encoder": { "type": "libx264", "preset": "veryfast", "tune": "film" },
   "overlayRenderer": {
     "mode": "chromium",
@@ -19,7 +19,7 @@
     "url": "http://127.0.0.1:8080/overlay?delay=0&static=1",
     "chromiumBin": "/Applications/Chromium.app/Contents/MacOS/Chromium"
   },
-  "output": { "mode": "single", "url": "/tmp/aspasia-cam-test.flv" },
+  "output": { "mode": "single", "url": "/tmp/aspasia-cam-test.flv", "_comment": "fallback local file — ignored while the youtube destination is enabled" },
   "destinations": {
     "youtube": {
       "enabled": true,

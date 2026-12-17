@@ -32,7 +32,7 @@
   },
   "overlay": {
     "scoreDelaySec": 15,
-    "_comment": "Score delay: keeps the scoreboard from spoiling the action ahead of video latency."
+    "_comment": "Score delay: keeps the scoreboard from spoiling the action ahead of video latency. Set it ≈ your viewer latency (Twitch measured ~4 s, 2026-12) + 2 s margin — too high and every score tap appears on air 20+ s late. Keep in sync with overlayRenderer.url ?delay=…."
   },
   "input": {
     "mode": "v4l2",
@@ -41,7 +41,7 @@
     "height": 1080,
     "fps": 30,
     "format": "mjpeg",
-    "_comment": "USB webcam capture. 1080p MJPEG downscaled to 720p output gives slightly better sharpness; fall back to 1280x720 / yuyv422 if the cam misbehaves. For a Pi CSI camera use {\"mode\":\"rpicam\",\"width\":1536,\"height\":864,\"fps\":30,\"extraArgs\":[...]} — the supervisor runs rpicam-vid and pipes the frames (optional bin/extraArgs; add AWB/exposure locks for 50 Hz gyms). For testing on a non-Pi machine: {\"mode\":\"lavfi-test\"} or {\"mode\":\"file\",\"path\":\"/path/test.mp4\"}."
+    "_comment": "USB webcam capture. 1080p MJPEG downscaled to 720p output gives slightly better sharpness; fall back to 1280x720 / yuyv422 if the cam misbehaves. For a Pi CSI camera use {\"mode\":\"rpicam\",\"width\":1536,\"height\":864,\"fps\":30,\"extraArgs\":[\"--codec\",\"yuv420\"]} — the supervisor runs rpicam-vid and pipes RAW YUV420 frames into ffmpeg; newer rpicam-vid defaults to ENCODED output for `-` and stalls without `--codec yuv420` (verified Pi 5 / Debian 13). Add `--flicker-period 10000us` for 50 Hz gyms (Camera Module 3). For testing on a non-Pi machine: {\"mode\":\"lavfi-test\"} or {\"mode\":\"file\",\"path\":\"/path/test.mp4\"}."
   },
   "audio": {
     "enabled": true,
@@ -54,8 +54,7 @@
   "stream": {
     "startProfile": "high",
     "maxProfile": "high",
-    "distribution": "dual-relay",
-    "_comment": "dual-relay = encoder → MediaMTX → per-destination pushers. single = direct push to first enabled destination. dual-tee = single ffmpeg tee muxer (no per-destination reconnect)."
+    "_comment": "dual-relay = encoder → MediaMTX → per-destination pushers. single = direct push to first enabled destination."
   },
   "encoder": {
     "type": "libx264",

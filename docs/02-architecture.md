@@ -132,7 +132,7 @@ State changes are appended to a timeline. `GET /api/events?delay=15` (SSE) serve
 
 ## Manual scoring (offline-first)
 
-`/manual` on the Pi's web UI: +1 per side, undo, serve toggle, timeout, next set, mode switch. Works with **no inbound connectivity at all** (LAN/Wi-Fi AP to the Pi). If `/live` returns 404 → the service switches to manual mode immediately (rate-limit rule 3) and retries the live endpoint only once at the start of each new set (configurable). Manual actions can override the feed at any moment (mode switch).
+`/manual` on the Pi's web UI: +1 per side, undo, serve toggle, timeout, next set, mode switch. Works with **no inbound connectivity at all** (LAN/Wi-Fi AP to the Pi). If `/live` returns 404 → the service switches to manual mode immediately (rate-limit rule 3) and retries the live endpoint only once at the start of each new set (configurable). Manual actions can override the feed at any moment: a scoring action sets `match.manualOverride` and source events are then ignored until the operator presses "↻ Live feed overnemen" on the manual page (`resume-feed`).
 
 ## Link-health / adaptive bitrate
 

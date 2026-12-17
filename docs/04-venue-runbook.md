@@ -27,6 +27,7 @@
 
 1. **Mount** the camera on a tripod behind/beside the court, facing the net, whole court in frame.
 2. **Network**: join the venue Wi-Fi (or plug wired — always prefer wired). Verify `ping api.nevobo.nl` works.
+   - **DNS pin**: the Pi resolves `api.nevobo.nl` via a fixed entry in `/etc/hosts` (and the cloud-init template `/etc/cloud/templates/hosts.debian.tmpl`, which regenerates `/etc/hosts` on boot) because filtered networks (KPN Secure Internet, verified on the home network 2026-12) return a wrong address for it. If `:8080/status` shows `programme unavailable: fetch failed` while other internet works, get the real IP from any working machine (`dig +short api.nevobo.nl A`) and update BOTH files — or ask the operator.
 3. **Camera & audio check** (`deploy/scripts/camera-setup.sh` ran at boot):
    - Display a white shirt/paper under the gym lights. If you see pulsing bands → run
      `v4l2-ctl -d /dev/video0 --set-ctrl=power_line_frequency=1` and re-check.

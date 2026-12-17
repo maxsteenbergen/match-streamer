@@ -29,7 +29,7 @@
     "channels": 2,
     "denoiser": "afftdn"
   },
-  "stream": { "startProfile": "balanced", "maxProfile": "high", "distribution": "single" },
+  "stream": { "startProfile": "balanced", "maxProfile": "high" },
   "encoder": { "type": "libx264", "preset": "veryfast", "tune": "film" },
   "overlayRenderer": {
     "mode": "chromium",

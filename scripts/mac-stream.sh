@@ -2,7 +2,7 @@
 # mac-stream.sh — start/stop the full Aspasia streaming stack on the Mac.
 #
 # Usage:
-#   scripts/mac-stream.sh start   [--with-mock]   # real service + stream to Twitch
+#   scripts/mac-stream.sh start   [--with-mock]   # real service + stream to YouTube (via stunnel)
 #   scripts/mac-stream.sh stop
 #   scripts/mac-stream.sh status
 #   scripts/mac-stream.sh restart [--with-mock]
@@ -79,8 +79,9 @@ start() {
   if is_running "stream-supervisor.js"; then
     echo "• stream supervisor already running (skip)"
   else
-    if ! grep -q "^STREAM_KEY_TWITCH=..*" .env 2>/dev/null; then
-      echo "✗ no STREAM_KEY_TWITCH in .env — Twitch push will fail"; exit 1
+    # mac-test.json pushes to the YouTube ingest (via stunnel); Twitch is disabled there.
+    if ! grep -q "^STREAM_KEY_YOUTUBE=..*" .env 2>/dev/null; then
+      echo "✗ no STREAM_KEY_YOUTUBE in .env — YouTube push will fail"; exit 1
     fi
     nohup node apps/stream/bin/stream-supervisor.js \
       --config config/mac-test.json --log-level info \

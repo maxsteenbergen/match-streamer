@@ -47,8 +47,7 @@
   },
   "stream": {
     "startProfile": "balanced",
-    "maxProfile": "balanced",
-    "distribution": "single"
+    "maxProfile": "balanced"
   },
   "encoder": {
     "type": "libx264",
