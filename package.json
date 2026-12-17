@@ -1,0 +1,9 @@
+{
+  "name": "aspasia-match-stream",
+  "private": true,
+  "type": "module",
+  "description": "Self-contained volleyball streaming appliance (Nevobo feed + overlay + dual-platform push)",
+  "scripts": {
+    "test": "node --test tests/state.test.js tests/mapping.test.js tests/sse.test.js"
+  }
+}

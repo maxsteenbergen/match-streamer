@@ -15,7 +15,7 @@
 #
 # Logs: /tmp/aspasia-*.log — Status: http://127.0.0.1:8080/status
 set -u
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 
 REAL_LOG=/tmp/aspasia-score-real.log
 MOCK_LOG=/tmp/aspasia-score-mock.log
@@ -109,15 +109,16 @@ stop() {
   echo "==> Stopping Aspasia stream stack"
   pkill -TERM -f "stream-supervisor.js" 2>/dev/null && echo "✓ stream supervisor stopped" || echo "• stream supervisor not running"
   sleep 1
-  pkill -f "Chromium.*headless" 2>/dev/null && echo "✓ stray headless chromium cleaned" || true
+  if pkill -f "Chromium.*headless" 2>/dev/null; then echo "✓ stray headless chromium cleaned"; fi
   pkill -f "score-service.js" 2>/dev/null && echo "✓ score-service(s) stopped" || echo "• score-service not running"
-  [ -f /tmp/aspasia-stunnel/stunnel.pid ] && kill "$(cat /tmp/aspasia-stunnel/stunnel.pid)" 2>/dev/null \
-    && echo "✓ stunnel tunnel stopped" || true
+  if [ -f /tmp/aspasia-stunnel/stunnel.pid ]; then
+    kill "$(cat /tmp/aspasia-stunnel/stunnel.pid)" 2>/dev/null && echo "✓ stunnel tunnel stopped"
+  fi
 }
 
 status() {
   echo "── processes ──"
-  ps aux | grep -E "score-service.js|stream-supervisor.js" | grep -v grep | awk '{print "  pid", $2, $11, $12, $13, $14, $15, $16}' || true
+  pgrep -af "score-service.js|stream-supervisor.js" || true
   echo "── score-service :8080 ──"
   curl -s http://127.0.0.1:8080/api/health || echo "  down"
   echo

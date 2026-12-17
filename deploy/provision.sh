@@ -29,14 +29,16 @@ fi
 echo "==> MediaMTX (single MIT-licensed binary, arm64/amd64)"
 ARCH="$(dpkg --print-architecture)"
 case "$ARCH" in arm64|armhf|amd64) ;; *) echo "unsupported arch $ARCH"; exit 1;; esac
-MTX_VERSION="$(curl -fsSL https://api.github.com/repos/bluenviron/mediamtx/releases/latest | grep -oP '"tag_name":\s*"\K[^"]+')"
-# Asset names carry the tag verbatim (mediamtx_v1.22.1_linux_arm64.tar.gz);
-# older releases used an unprefixed version — try both spellings.
+# PINNED version (override with MTX_VERSION=vX.Y.Z); unpinned 'latest' was a
+# supply-chain + rate-limit risk (the API grep failed silently to empty).
+MTX_VERSION="${MTX_VERSION:-v1.22.1}"
 mkdir -p /opt/mediamtx
-curl -fsSL "https://github.com/bluenviron/mediamtx/releases/download/${MTX_VERSION}/mediamtx_${MTX_VERSION}_linux_${ARCH}.tar.gz" \
-  | tar -xz -C /opt/mediamtx \
-  || curl -fsSL "https://github.com/bluenviron/mediamtx/releases/download/${MTX_VERSION}/mediamtx_${MTX_VERSION#v}_linux_${ARCH}.tar.gz" \
-       | tar -xz -C /opt/mediamtx
+# Asset names carry the tag verbatim (mediamtx_v1.22.1_linux_arm64.tar.gz);
+# older releases used an unprefixed version — try both spellings. Fail loudly.
+curl -fsSL -o /tmp/mediamtx.tar.gz "https://github.com/bluenviron/mediamtx/releases/download/${MTX_VERSION}/mediamtx_${MTX_VERSION}_linux_${ARCH}.tar.gz" \
+  || curl -fsSL -o /tmp/mediamtx.tar.gz "https://github.com/bluenviron/mediamtx/releases/download/${MTX_VERSION}/mediamtx_${MTX_VERSION#v}_linux_${ARCH}.tar.gz"
+tar -xzf /tmp/mediamtx.tar.gz -C /opt/mediamtx || { echo "FATAL: MediaMTX download failed (${MTX_VERSION})"; exit 1; }
+rm -f /tmp/mediamtx.tar.gz
 chmod +x /opt/mediamtx/mediamtx
 
 echo "==> User & directories"
@@ -52,8 +54,11 @@ cp -a "$REPO_DIR/deploy/scripts" "$INSTALL_DIR/deploy/"
 cp -a "$REPO_DIR/overlay" "$REPO_DIR/web" "$INSTALL_DIR/"
 # Only npm dependency of the whole project: `ws` (MIT) for the CDP connection
 (cd "$INSTALL_DIR/apps/overlay-renderer" && npm install --omit=dev)
-# RNNoise model (optional; afftdn is the default denoiser and needs nothing)
-curl -fsSL -o /opt/aspasia/models/std.rnnn https://raw.githubusercontent.com/gregorias/rnnoise-models/master/somnolent-hogwash-2018-09-01/std.rnnn || \
+# RNNoise model (optional; afftdn is the default denoiser and needs nothing).
+# PINNED to a commit — the old URL was doubly wrong (wrong repo casing +
+# std.rnnn doesn't exist) and silently 404'd since provisioning.
+RNNOISE_SHA="3eee541a283fd3b8f81b85b1748e3b9ccbefa04d"
+curl -fsSL -o /opt/aspasia/models/std.rnnn "https://raw.githubusercontent.com/GregorR/rnnoise-models/${RNNOISE_SHA}/somnolent-hogwash-2018-09-01/sh.rnnn" || \
   echo "WARN: RNNoise model download failed; keep using afftdn"
 
 # Ownership: everything under INSTALL_DIR / STATE_DIR must belong to the
