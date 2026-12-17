@@ -169,9 +169,11 @@ either works; pick per config), not a USB webcam:
    read them directly. The supervisor runs `rpicam-vid` as a co-process that
    does the ISP conversion and pipes raw YUV420 frames into the encoder
    (config: `input.mode: "rpicam"`, `width/height/fps`, optional `bin` and
-   `extraArgs`). Capturing at **2304×1296** keeps the full wide FOV and gives
+   `extraArgs`). Capturing at **2304×1296** gives the FULL wide-FOV AND
    visibly sharper 720p after the downscale — verified A/B 2026-12-17 at
-   ~zero cost (+2% CPU vs 1536×864; the ISP barely notices). Switching
+   ~zero cost (+2% CPU; the ISP barely notices). NOTE: the 1536×864 mode
+   is a CENTER CROP of the sensor (narrower FOV — see the crop geometry in
+   `rpicam-hello --list-cameras`), not a binned full-FOV mode. Switching
    cameras = config edit only (compare with the SAME scene, same output
    settings).
    **`extraArgs` MUST include `"--codec", "yuv420"`** on current rpicam-vid:
