@@ -30,15 +30,18 @@
   <h2>Raw state</h2>
   <pre id="raw">…</pre>
   <script>
+    // Escape third-party/process text (team names come from the feed, detail
+    // from ffmpeg stderr) before it goes into innerHTML.
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     async function refresh() {
       try {
         const s = await (await fetch('/api/state')).json();
         const h = await (await fetch('/api/health')).json();
         const st = await (await fetch('/api/stream-status')).json().catch(() => null);
         $('score').innerHTML = `
-          <div class="row"><span class="k">Match</span><span>${s.teams.a.name} – ${s.teams.b.name}</span></div>
-          <div class="row"><span class="k">Status</span><span>${s.match.status}</span></div>
-          <div class="row"><span class="k">Mode</span><span>${s.match.mode}</span></div>
+          <div class="row"><span class="k">Match</span><span>${esc(s.teams.a.name)} – ${esc(s.teams.b.name)}</span></div>
+          <div class="row"><span class="k">Status</span><span>${esc(s.match.status)}</span></div>
+          <div class="row"><span class="k">Mode</span><span>${esc(s.match.mode)}</span></div>
           <div class="row"><span class="k">Feed</span><span class="${s.match.feedOk ? 'ok' : 'bad'}">${s.match.feedOk ? 'ok' : 'down'}</span></div>
           <div class="row"><span class="k">Sets</span><span>${(s.sets||[]).map(x=>x.a+'-'+x.b).join(', ')}</span></div>`;
         $('health').innerHTML = `
@@ -51,7 +54,7 @@
     }
     function renderStream(st) {
       const rows = Object.entries(st.destinations || {}).map(([k, v]) =>
-        `<div class="row"><span class="k">${k}</span><span class="${v.ok ? 'ok' : 'bad'}">${v.state}${v.detail ? ' · ' + v.detail : ''}</span></div>`).join('');
+        `<div class="row"><span class="k">${esc(k)}</span><span class="${v.ok ? 'ok' : 'bad'}">${esc(v.state)}${v.detail ? ' · ' + esc(v.detail) : ''}</span></div>`).join('');
       return `
         <div class="row"><span class="k">encoder</span><span class="${st.encoder?.ok ? 'ok' : 'bad'}">${st.encoder?.state || '–'}</span></div>
         <div class="row"><span class="k">profile</span><span>${st.profile || '–'} (${st.bitrateKbps ?? '–'} kbps)</span></div>

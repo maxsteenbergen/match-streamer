@@ -47,16 +47,29 @@
   <div class="sub">Selecteer een wedstrijd van de club — de livescore wordt direct opgehaald bij de Nevobo API.
     <span class="links"><a href="/manual">Handmatige score</a><a href="/status">Status</a><a href="/overlay?preview=1&delay=0">Overlay-voorbeeld</a></span>
   </div>
+  <div class="card row" style="justify-content:space-between;gap:12px;margin:10px 0 6px">
+    <div>
+      <div style="font-weight:700">Live naar YouTube / Twitch</div>
+      <div class="meta" id="live-note">Status laden…</div>
+    </div>
+    <button class="pick" id="live-btn" onclick="toggleLive()" style="min-width:150px">…</button>
+  </div>
   <div class="err" id="err"></div>
   <div id="content"><div class="empty">Programma laden…</div></div>
 
   <div class="selected-note" id="note" style="display:none">
     <div class="lbl">Actief: <b id="note-code">–</b> · <span id="note-mode">–</span></div>
-    <div><a class="pick" href="/manual" style="text-decoration:none;display:inline-block">Scorebord bedienen</a></div>
+    <div style="display:flex;gap:8px;align-items:center">
+      <button class="pick" id="deselect-btn" style="background:transparent;color:var(--fg);border:1px solid var(--line)">Geen wedstrijd</button>
+      <a class="pick" href="/manual" style="text-decoration:none;display:inline-block">Scorebord bedienen</a>
+    </div>
   </div>
 
 <script>
 const $ = (id) => document.getElementById(id);
+// Escape third-party text (team names, venue, status come from the Nevobo feed)
+// before it goes into innerHTML.
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtTime = (iso) => new Date(iso).toLocaleTimeString('nl-NL', { hour:'2-digit', minute:'2-digit' });
 const fmtDay  = (iso) => new Date(iso).toLocaleDateString('nl-NL', { weekday:'short', day:'numeric', month:'short' });
 const sameDay = (iso) => new Date(iso).toDateString() === new Date().toDateString();
@@ -66,7 +79,7 @@ function row(m, selected) {
   const soon = m.phase === 'soon';
   const chip = playing ? '<span class="chip live">● speelt nu</span>'
              : soon    ? '<span class="chip soon">straks</span>'
-             : '<span class="chip">'+m.status+'</span>';
+             : '<span class="chip">'+esc(m.status)+'</span>';
   const time = (sameDay(m.startsAt) ? '' : fmtDay(m.startsAt)+' ') + fmtTime(m.startsAt);
   const when = new Date(m.startsAt).getTime() - Date.now();
   const meta = [m.venue, (!playing && soon && when>0) ? 'over '+Math.round(when/60000)+' min' : null]
@@ -74,9 +87,9 @@ function row(m, selected) {
   return `<div class="card ${playing?'now-bar':''}">
     <div class="row">
       <div class="time">${time}</div>
-      <div class="teams"><b>${m.label}</b><div class="meta">${meta||'&nbsp;'}</div></div>
+      <div class="teams"><b>${esc(m.label)}</b><div class="meta">${meta?esc(meta):'&nbsp;'}</div></div>
       ${chip}
-      ${m.code ? `<button class="pick ${selected?'active':''}" data-code="${m.code}">${selected?'actief':'kies'}</button>` : ''}
+      ${m.code ? `<button class="pick ${selected?'active':''}" data-code="${esc(m.code)}">${selected?'actief':'kies'}</button>` : ''}
     </div></div>`;
 }
 
@@ -112,10 +125,8 @@ async function load() {
       return out.join('');
     }
 
-    if (d.selectedCode) {
-      $('note').style.display = 'flex';
-      $('note-code').textContent = d.selectedCode;
-    }
+    $('note').style.display = 'flex';
+    $('note-code').textContent = d.selectedCode || 'geen (open stream, geen score)';
     wire();
   } catch (e) {
     $('err').textContent = 'Programma onbeschikbaar: ' + e.message;
@@ -125,7 +136,7 @@ async function load() {
 }
 
 function wire() {
-  document.querySelectorAll('button.pick').forEach(b => {
+  document.querySelectorAll('button.pick[data-code]').forEach(b => {
     b.onclick = async () => {
       const code = b.dataset.code;
       b.disabled = true; b.textContent = '…';
@@ -156,8 +167,68 @@ async function pollMode() {
   } catch { /* */ }
   setTimeout(pollMode, 5000);
 }
+
+let liveEnabled = null;
+let liveService = null;
+async function loadLive() {
+  try {
+    const d = await (await fetch('/api/stream-live')).json();
+    liveEnabled = !!d.enabled;
+    liveService = d.serviceActive;
+    renderLive();
+  } catch {
+    $('live-note').textContent = 'Status onbekend';
+  }
+}
+function renderLive() {
+  const btn = $('live-btn');
+  btn.textContent = liveEnabled ? 'Stop stream' : 'Ga live';
+  btn.className = 'pick ' + (liveEnabled ? '' : 'active');
+  const svc = (liveService === false) ? ' (stream-service is gestopt)' : '';
+  $('live-note').textContent = liveEnabled
+    ? 'Stream staat AAN (Twitch + YouTube). App blijft draaien.' + svc
+    : 'Stream staat UIT. App/overlay blijven draaien; niks wordt gepusht.' + svc;
+}
+async function toggleLive() {
+  const btn = $('live-btn');
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/stream-live', {
+      method:'POST', headers:{'content-type':'application/json'},
+      body: JSON.stringify({ enabled: !liveEnabled }),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || ('HTTP '+r.status));
+    liveEnabled = !!d.enabled;
+    renderLive();
+  } catch (e) {
+    $('err').textContent = 'Stream-toggle mislukt: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$('deselect-btn').onclick = async () => {
+  const btn = $('deselect-btn');
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/deselect', { method:'POST', headers:{'content-type':'application/json'} });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || ('HTTP '+r.status));
+    $('err').textContent = '';
+    await load();
+    pollMode();
+  } catch (e) {
+    $('err').textContent = 'Deselecteren mislukt: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+};
+
 load();
 pollMode();
+loadLive();
+setInterval(loadLive, 10000);
 </script>
 </body>
 </html>

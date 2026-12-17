@@ -37,7 +37,10 @@
 <body>
   <h1>Handmatige score</h1>
   <div class="sub" id="venue">–</div>
-  <button class="tool" id="mode-toggle" style="width:100%;margin-bottom:10px">Modus: Handmatig</button>
+  <div class="grid2">
+    <button class="tool" id="mode-toggle">Modus: Handmatig</button>
+    <button class="tool" id="resume-feed" style="display:none">↻ Live feed overnemen</button>
+  </div>
   <div class="score-row">
     <div class="team-col">
       <div class="tname" id="name-a">–</div>
@@ -76,8 +79,17 @@
 
     function drivenByApi() {
       if (drivenByApiOverride !== null) return drivenByApiOverride;
-      var m = (state && state.match && state.match.mode) || 'none';
-      return m !== 'manual';
+      var m = (state && state.match) || {};
+      // API-driven unless the service is in manual mode (404 fallback) or the
+      // operator has taken over from the feed (manualOverride).
+      return m.mode !== 'manual' && !m.manualOverride;
+    }
+
+    function showResume() {
+      // The resume button only makes sense while the operator actually owns
+      // the score (manualOverride). In 404-fallback manual mode there is no
+      // feed to hand control back to.
+      return !!(state && state.match && state.match.manualOverride);
     }
 
     function xhr(method, url, body, cb) {
@@ -137,6 +149,7 @@
       $('next-set').disabled = apiDriven;
       $('reset').disabled = apiDriven;
       $('mode-toggle').textContent = apiDriven ? 'Modus: API' : 'Modus: Handmatig';
+      $('resume-feed').style.display = showResume() ? '' : 'none';
     }
 
     function api(body) {
@@ -176,6 +189,15 @@
     $('next-set').onclick = function() { api({ type: 'next-set' }); };
     $('reset').onclick = function() { if (confirm('Wedstrijd resetten?')) api({ type: 'reset' }); };
     $('mode-toggle').onclick = function() { drivenByApiOverride = !drivenByApi(); render(); };
+    $('resume-feed').onclick = function() {
+      drivenByApiOverride = null; // follow the server again after handing back
+      xhr('POST', '/api/manual', { type: 'resume-feed' }, function(err, d) {
+        if (err) { $('err').textContent = 'Fout: ' + err.message; return; }
+        state = d;
+        $('err').textContent = '';
+        render();
+      });
+    };
     refresh();
   })();
   </script>
