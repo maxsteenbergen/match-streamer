@@ -6,7 +6,7 @@
 // are cached for the lifetime of the process; page walk is single-flight
 // per code to respect the rate-limit rules.
 
-import { fetchTimeout } from './util.js';
+import { fetchTimeout, nevoboCooldown } from './util.js';
 import { logger } from './logger.js';
 
 export class MatchResolver {
@@ -30,6 +30,8 @@ export class MatchResolver {
   }
 
   async _fetchPage(page) {
+    // Respect the SHARED Nevobo cooldown (feed client + ticker + resolver).
+    await nevoboCooldown.wait();
     const res = await fetchTimeout(this._url(page), {
       headers: { 'user-agent': this.userAgent, accept: 'application/ld+json' },
     }, this.requestTimeoutMs);
@@ -38,10 +40,12 @@ export class MatchResolver {
       err.status = 429;
       err.retryAfter = res.headers.get('retry-after') || 0;
       res.body?.cancel().catch(() => {});
+      nevoboCooldown.note429(err.retryAfter);
       throw err;
     }
     if (!res.ok) throw new Error(`wedstrijden page ${page} HTTP ${res.status}`);
     const json = await res.json();
+    nevoboCooldown.ok();
     const members = json['hydra:member'] || [];
     for (const m of members) if (m.code) this.byCode.set(m.code, m);
     this.pagesFetched.add(page);

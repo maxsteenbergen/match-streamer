@@ -66,8 +66,10 @@ function parseMessage(raw) {
 /**
  * Open one SSE connection and invoke callbacks until the stream ends/errors.
  * Returns an AbortHandle. Backoff & resume are the caller's job.
+ * onDone fires when the stream ends cleanly (server closed the response) —
+ * without it the caller cannot distinguish "over" from "still open".
  */
-export function connectSSE(url, { headers = {}, onEvent, onResponse, signal } = {}) {
+export function connectSSE(url, { headers = {}, onEvent, onResponse, onDone, signal } = {}) {
   const controller = new AbortController();
   if (signal) signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true });
 
@@ -95,6 +97,7 @@ export function connectSSE(url, { headers = {}, onEvent, onResponse, signal } = 
           try { onEvent?.(ev); } catch (err) { console.error('onEvent handler error:', err); }
         }
       }
+      onDone?.(); // stream ended cleanly (server closed the response)
     } catch (err) {
       if (!controller.signal.aborted) onErrorSafe(err);
     }

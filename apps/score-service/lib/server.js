@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { fetchProgramme, partitionProgramme } from './programme.js';
 import { mapLivescoreEvent } from './mapping/nevobo.js';
 import { applyLivescore, emptyState } from './state.js';
-import { fetchTimeout, sleep } from './util.js';
+import { fetchTimeout, nevoboCooldown, sleep } from './util.js';
 import { logger } from './logger.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -37,8 +37,9 @@ export class Server {
     this.clients = new Set(); // SSE subscribers: {res, delaySec, lastSent}
     this.httpServer = null;
     this._programmeCache = { at: 0, data: null, inflight: null };
-    // Ticker /live probes: serialised queue + global 429 cooldown.
-    this._liveGate = { chain: Promise.resolve(), blockedUntil: 0, consec429: 0 };
+    // Ticker /live probes: serialised queue (429 cooldown is the SHARED
+    // nevoboCooldown from util.js).
+    this._liveGate = { chain: Promise.resolve() };
   }
 
   listen() {
@@ -75,7 +76,7 @@ export class Server {
     // config server.password (discouraged). Unset → open (dev / home test).
     // Reads stay open: /status, /overlay, /api/state, /api/events (SSE),
     // /api/health — the status page and the Chromium renderer never log in.
-    if (['/manual', '/admin', '/api/manual', '/api/select'].includes(p) && this.password) {
+    if (['/manual', '/admin', '/api/manual', '/api/select', '/api/deselect', '/api/inject'].includes(p) && this.password) {
       const ok = this._checkBasicAuth(req);
       if (!ok) {
         res.writeHead(401, {
@@ -99,7 +100,9 @@ export class Server {
     // ---- API --------------------------------------------------------------
     if (p === '/api/matches') return this._apiMatches(res);
     if (p === '/api/live') return this._apiLive(req, res);
+    if (p === '/api/inject') return this._apiInject(req, res);
     if (p === '/api/select') return this._apiSelect(req, res);
+    if (p === '/api/deselect') return this._apiDeselect(req, res);
     if (p === '/api/state') return this._json(res, this.opts.store.getState());
     if (p === '/api/events') return this._sse(req, res);
     if (p === '/api/manual') return this._apiManual(req, res);
@@ -116,6 +119,7 @@ export class Server {
         return this._json(res, JSON.parse(await readFile(join(this.opts.runDir, 'stream-status.json'), 'utf8')));
       } catch { return this._json(res, null); }
     }
+    if (p === '/api/stream-live') return this._apiStreamLive(req, res);
     if (p === '/api/match-info') {
       return this._json(res, this.opts.store.getSelectedMatch?.() ?? null);
     }
@@ -156,7 +160,7 @@ export class Server {
         club: this.opts.club.name || this.opts.club.code,
         generatedAt: new Date().toISOString(),
         selectedCode: selected?.code ?? null,
-        now: parts.now, soon: parts.soon, later: parts.later,
+        now: parts.now, soon: parts.soon, later: parts.later, past: parts.past,
       });
     } catch (e) {
       logger.error('/api/matches failed', e);
@@ -279,22 +283,23 @@ export class Server {
     }
   }
 
-  /** Serialised, spaced /live probes with a global 429 cooldown (shared gate). */
+  /**
+   * Serialised, spaced /live probes. The 429 cooldown is the SHARED one from
+   * util.js (nevoboCooldown) — a 429 here also cools the feed client and the
+   * resolver, per the rate-limit rules.
+   */
   _gatedLive(fn) {
     const g = this._liveGate;
     const run = async () => {
-      const wait = g.blockedUntil - Date.now();
-      if (wait > 0) await sleep(wait);
+      await nevoboCooldown.wait();
       try {
         const out = await fn();
-        g.consec429 = 0;
+        nevoboCooldown.ok();
         return out;
       } catch (e) {
         if (e?.status === 429) {
-          g.consec429 += 1;
-          const ra = Number(e.retryAfter) || 0;
-          g.blockedUntil = Date.now() + Math.max(ra * 1000, Math.min(300000, 2000 * 2 ** g.consec429));
-          logger.warn(`ticker /live 429: cooling down ${Math.round((g.blockedUntil - Date.now()) / 1000)}s`);
+          const waitMs = nevoboCooldown.note429(e.retryAfter, 20000, 300000);
+          logger.warn(`ticker /live 429: cooling down ${Math.round(waitMs / 1000)}s (shared gate)`);
         }
         throw e;
       } finally {
@@ -320,6 +325,16 @@ export class Server {
     }
   }
 
+  async _apiDeselect(req, res) {
+    try {
+      const result = await this.opts.store.onDeselectMatch?.();
+      return this._json(res, result ?? { ok: true });
+    } catch (e) {
+      logger.error('/api/deselect failed', e);
+      return this._json(res, { error: e.message }, 500);
+    }
+  }
+
   async _apiManual(req, res) {
     const body = await this._readJson(req);
     if (!body?.type) return this._json(res, { error: 'body must be {"type": ...}' }, 400);
@@ -332,6 +347,66 @@ export class Server {
     }
   }
 
+  // ---- go-live toggle (stop/start pushing to Twitch+YouTube) --------------
+  // Default is ON (no file = enabled) so a plug-in boot streams automatically.
+  // The flag lives in runDir (tmpfs) and is NOT persisted across reboots.
+  // The stream-supervisor polls this file and stops/starts pushers accordingly.
+  _streamLivePath() { return join(this.opts.runDir, 'stream-live.json'); }
+  async _readStreamLive() {
+    try {
+      const d = JSON.parse(await readFile(this._streamLivePath(), 'utf8'));
+      return { enabled: d.enabled !== false };
+    } catch { return { enabled: true }; } // default ON
+  }
+  async _apiStreamLive(req, res) {
+    if (req.method === 'POST') {
+      if (this.password && !this._checkBasicAuth(req)) {
+        res.writeHead(401, {
+          'www-authenticate': 'Basic realm="aspasia", charset="UTF-8"',
+          'content-type': 'application/json; charset=utf-8',
+        });
+        return res.end(JSON.stringify({ error: 'authentication required' }));
+      }
+      const body = await this._readJson(req);
+      if (typeof body?.enabled !== 'boolean') {
+        return this._json(res, { error: 'body must be {"enabled": true|false}' }, 400);
+      }
+      await mkdir(this.opts.runDir, { recursive: true }).catch(() => {});
+      await writeFile(this._streamLivePath(), JSON.stringify({ enabled: body.enabled, at: new Date().toISOString() }) + '\n');
+      logger.info(`stream-live: ${body.enabled ? 'enabled' : 'disabled'}`);
+      // Also start/stop the systemd units so the button works even when the
+      // supervisor isn't running. Needs the sudoers rule installed by
+      // deploy/provision.sh; failure is non-fatal (flag still written).
+      const { execFile: _execFile } = await import('node:child_process');
+      const run = (cmd, args) => new Promise((resolve) => _execFile(cmd, args, { timeout: 15000 }, (err) => resolve(!err)));
+      if (body.enabled) {
+        await run('sudo', ['-n', 'systemctl', 'start', 'mediamtx.service']);
+        await run('sudo', ['-n', 'systemctl', 'start', 'aspasia-stream.service']);
+      } else {
+        await run('sudo', ['-n', 'systemctl', 'stop', 'aspasia-stream.service']);
+        // keep mediamtx/score alive; only the publisher stops
+      }
+      return this._json(res, { ok: true, enabled: body.enabled });
+    }
+    // Include service state so the UI can show when supervisor is down.
+    let serviceActive = null;
+    try {
+      const { execFile: _execFile } = await import('node:child_process');
+      serviceActive = await new Promise((resolve) => _execFile('systemctl', ['is-active', 'aspasia-stream.service'], { timeout: 5000 }, (_e, out) => resolve(String(out||'').trim() === 'active')));
+    } catch { /* */ }
+    return this._json(res, { ...(await this._readStreamLive()), serviceActive });
+  }
+
+  // ---- POST /api/inject {raw}: feed one captured raw livescore event into
+  // the running service (replay.js target; see docs/03-test-plan.md).
+  async _apiInject(req, res) {
+    const body = await this._readJson(req);
+    if (body?.raw == null) return this._json(res, { error: 'body must be {"raw": <event>}' }, 400);
+    const out = this.opts.store.onInject?.(body.raw);
+    if (!out?.ok) return this._json(res, out ?? { ok: false, error: 'inject not supported' }, 400);
+    return this._json(res, out);
+  }
+
   _sse(req, res) {
     const delaySec = Number(new URL(req.url, 'http://x').searchParams.get('delay') || 0);
     res.writeHead(200, {
@@ -340,7 +415,9 @@ export class Server {
       connection: 'keep-alive',
     });
     res.write(':connected\n\n');
-    const client = { res, delaySec, lastSent: null };
+    // lastSent starts undefined (not null): a pre-match state has updatedAt
+    // null, and null === null would suppress the very first delayed send.
+    const client = { res, delaySec, lastSent: undefined };
     this.clients.add(client);
     // immediate snapshot for zero-delay viewers
     if (delaySec <= 0) {

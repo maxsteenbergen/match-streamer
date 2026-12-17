@@ -11,7 +11,7 @@
 // Zero dependencies; Node >= 18.
 
 import { connectSSE } from './sse.js';
-import { backoffMs, fetchTimeout, sleep } from './util.js';
+import { backoffMs, fetchTimeout, nevoboCooldown, sleep } from './util.js';
 import { logger } from './logger.js';
 
 const HUB_LINK_RE = /<([^>]+)>;\s+rel=(?:mercure|"[^"]*mercure[^"]*")/;
@@ -36,10 +36,8 @@ export class NevoboClient {
     this.liveUrl = this._deriveLiveUrl();
 
     // ---- rate-limit gate ----
-    this._gateBlockedUntil = 0;
     this._gateQueue = [];
     this._gateDraining = false;
-    this._consec429 = 0;
 
     // ---- lifecycle ----
     this._stopped = false;
@@ -87,19 +85,19 @@ export class NevoboClient {
     this._gateDraining = true;
     const loop = async () => {
       while (this._gateQueue.length) {
-        const wait = this._gateBlockedUntil - Date.now();
-        if (wait > 0) { logger.warn(`rate-limit gate: cooling down ${(wait / 1000).toFixed(0)}s`); await sleep(wait); }
+        await nevoboCooldown.wait();
+        if (nevoboCooldown.blockedUntil > Date.now()) {
+          logger.warn(`rate-limit gate: cooling down ${((nevoboCooldown.blockedUntil - Date.now()) / 1000).toFixed(0)}s`);
+          await nevoboCooldown.wait();
+        }
         const rec = this._gateQueue.shift();
         try {
           rec.resolve(await rec.fn());
-          this._consec429 = 0;
+          nevoboCooldown.ok();
         } catch (err) {
           if (err?.status === 429) {
-            this._consec429++;
-            const retryAfter = Number(err.retryAfter) || 0;
-            const waitMs = Math.max(retryAfter * 1000, backoffMs(this._consec429, 20000, 300000));
-            this._gateBlockedUntil = Date.now() + waitMs;
-            logger.warn(`429 received: cooling down ${waitMs / 1000}s (Retry-After=${retryAfter || 'none'})`);
+            const waitMs = nevoboCooldown.note429(err.retryAfter, 20000, 300000);
+            logger.warn(`429 received: cooling down ${waitMs / 1000}s (Retry-After=${Number(err.retryAfter) || 'none'})`);
           }
           rec.reject(err);
         }
@@ -334,15 +332,17 @@ export class NevoboClient {
     await new Promise((resolve) => {
       this._sse = connectSSE(url, {
         headers,
+        onDone: () => resolve(), // clean close → reconnect via start()'s loop now, not after the stall timeout
         onResponse: (res) => {
           if (res instanceof Error) {
             logger.warn(`SSE connection error: ${res.message}`);
             resolve();
           } else if (res.status === 429) {
-            // Respect Retry-After via the gate: set global cooldown.
+            // Respect Retry-After via the SHARED cooldown: this cools every
+            // Nevobo request path, not just this client's own gate.
             const ra = Number(res.headers.get('retry-after')) || 0;
-            this._gateBlockedUntil = Math.max(this._gateBlockedUntil, Date.now() + Math.max(ra * 1000, 30000));
-            logger.warn(`SSE 429: cooldown ${Math.max(ra, 30)}s`);
+            const waitMs = nevoboCooldown.note429(ra, 30000, 300000);
+            logger.warn(`SSE 429: cooldown ${Math.round(waitMs / 1000)}s`);
             resolve();
           } else if (res.status !== 200) {
             logger.warn(`SSE HTTP ${res.status}`);
