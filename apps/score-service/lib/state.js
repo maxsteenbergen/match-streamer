@@ -14,6 +14,9 @@ export function emptyState(matchId = null) {
       id: matchId,
       status: 'unknown',        // pre-match | live | finished | unknown (derived unless metadata says)
       mode: 'none',             // nevobo | manual | mock | replay
+      // Manual override: true while the operator owns the score — source
+      // events are ignored until the resume-feed action clears it.
+      manualOverride: false,
       scheduledAt: null,
       startedAt: null,
       venue: null,
@@ -61,8 +64,10 @@ export function derive(state) {
   if (state.match.startedAt === null && state.sets.length > 0) {
     state.match.startedAt = state.updatedAt;
   }
-  // Match status: explicit values win; otherwise derive from sets.
-  if (state.match.status !== 'pre-match' && state.match.status !== 'finished') {
+  // Match status: 'finished' is sticky (explicit values win); 'pre-match'
+  // yields to live as soon as sets arrive — otherwise a scheduled match that
+  // starts delivering scores would be labelled pre-match forever.
+  if (state.match.status !== 'finished') {
     if (state.sets.length > 0) {
       state.match.status = (wonA >= SETS_TO_WIN || wonB >= SETS_TO_WIN) ? 'finished' : 'live';
     } else if (state.match.status !== 'live') {

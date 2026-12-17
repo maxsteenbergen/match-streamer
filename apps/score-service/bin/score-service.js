@@ -16,7 +16,7 @@
 //   node bin/score-service.js --config ../../config/config.mac.json
 //   node bin/score-service.js --source mock --delay 0
 
-import { appendFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
@@ -101,6 +101,9 @@ async function loadSelection() {
   try { return JSON.parse(await readFile(SELECTION_FILE, 'utf8')); }
   catch { return null; }
 }
+async function clearSelection() {
+  try { await rm(SELECTION_FILE, { force: true }); } catch { /* */ }
+}
 
 const state = emptyState(null);
 state.match.mode = isDevSource ? (args.source.startsWith('replay') ? 'replay' : 'mock') : 'none';
@@ -173,6 +176,11 @@ const mappingHandlers = {
 
 function onMappedEvent(mapped) {
   if (!mapped) return;
+  // Manual override: while the operator owns the score (state.match
+  // .manualOverride, see onManual), source events are ignored — otherwise the
+  // next feed event undoes the correction within seconds. Released only via
+  // the resume-feed action (or a match switch / reset, which build fresh state).
+  if (state.match.manualOverride) return;
   const { changed } = applyLivescore(state, mapped);
   if (changed || !timeline.snapshots.length) timeline.push(state);
   if (changed) {
@@ -275,6 +283,26 @@ async function startNevoboFor(match) {
   logger.info(`match selected: ${match.code} → ${match.metadataUrl}`);
 }
 
+async function deselectMatch() {
+  if (isDevSource) throw new Error('match deselection disabled while running a dev source (mock/replay)');
+  activeSource?.stop();
+  activeSource = null;
+  activeClient = null;
+  scheduledReprobes.clear();
+  currentMatch = null;
+  await clearSelection();
+  for (const k of Object.keys(state)) delete state[k];
+  Object.assign(state, emptyState(null));
+  state.match.mode = 'none';
+  lastSetCount = 0;
+  timeline.clear?.();
+  timeline.push(state);
+  server.broadcast(state);
+  writeScoreTxt(runDir, state);
+  logger.info('match deselected — idle (open stream, no scoring)');
+  return { ok: true, state };
+}
+
 // Dev sources (mock / replay) — started once, never switched.
 function startDevSource() {
   if (args.source === 'mock') {
@@ -319,18 +347,43 @@ const server = new Server({
         state,
       };
     },
+    onDeselectMatch: async () => deselectMatch(),
     onManual: (action) => {
+      // resume-feed: hand score control back to the source (manual page button).
+      if (action?.type === 'resume-feed') {
+        state.match.manualOverride = false;
+        state.match.mode = isDevSource
+          ? (args.source.startsWith('replay') ? 'replay' : 'mock')
+          : (activeClient?.mode === 'live' ? 'nevobo' : state.match.mode);
+        logger.info(`manual override released → mode=${state.match.mode}`);
+        timeline.push(state);
+        server.broadcast(state);
+        writeScoreTxt(runDir, state);
+        return state;
+      }
       const prevMode = state.match.mode;
       manualAction(state, action);
       const scoreAction = ['point', 'undo', 'next-set', 'correct-set', 'reset'].includes(action.type);
-      if (scoreAction && prevMode === 'nevobo') {
-        state.match.mode = 'manual'; // deliberate: manual overrides feed
-        logger.info('manual scoring action while feed active → mode=manual');
+      if (scoreAction) {
+        // deliberate: manual overrides feed — source events are now ignored
+        // until the operator resumes the feed (manual page button). This holds
+        // after 'reset' too: the operator scored by hand, the feed stays off.
+        state.match.manualOverride = true;
+        if (prevMode === 'nevobo') {
+          state.match.mode = 'manual';
+          logger.info('manual scoring action while feed active → mode=manual');
+        }
       }
       timeline.push(state);
       server.broadcast(state);
       writeScoreTxt(runDir, state);
       return state;
+    },
+    onInject: (raw) => {
+      const ev = mapLivescoreEvent(raw);
+      if (!ev) return { ok: false, error: 'unmapped event (see capture file)' };
+      onMappedEvent(ev);
+      return { ok: true };
     },
     getRedactedConfig: () => ({
       app: cfg.app,
@@ -371,7 +424,12 @@ setInterval(() => {
   const now = Date.now();
   for (const c of server.clients) {
     if (c.delaySec <= 0) continue;
-    const snap = timeline.at(now - c.delaySec * 1000);
+    // Pre-match: the timeline only fills when state changes, so a fresh boot
+    // with no feed/manual activity would leave delayed viewers a blank screen
+    // forever. Until the first snapshot exists, show the CURRENT pre-match
+    // state (team names, no scores) — nothing to spoil.
+    let snap = timeline.at(now - c.delaySec * 1000);
+    if (!snap && !timeline.snapshots.length) snap = state;
     if (snap && snap.updatedAt !== c.lastSent) {
       c.lastSent = snap.updatedAt;
       try { c.res.write(`event: state\ndata: ${JSON.stringify(snap)}\n\n`); }

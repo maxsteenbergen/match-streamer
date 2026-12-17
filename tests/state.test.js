@@ -42,6 +42,18 @@ test('finished when a side reaches 3 sets', () => {
   assert.equal(s.match.status, 'finished');
 });
 
+test('pre-match metadata yields to live once sets arrive', () => {
+  const s = base();
+  s.match.scheduledAt = '2026-11-12T19:15:00+01:00';
+  s.match.status = 'pre-match'; // e.g. metadata said "gepland"
+  applyLivescore(s, { kind: 'livescore', sets: [[3, 1]], at: 't' });
+  assert.equal(s.match.status, 'live');
+  // finished stays sticky: a later feed event cannot un-finish a match
+  s.match.status = 'finished';
+  applyLivescore(s, { kind: 'livescore', sets: [[4, 1]], at: 't2' });
+  assert.equal(s.match.status, 'finished');
+});
+
 test('stand-only event (no sets array) still produces setsWon', () => {
   const s = base();
   applyLivescore(s, { kind: 'livescore', stand: [1, 0], at: 't' });

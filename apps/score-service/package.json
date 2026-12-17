@@ -7,6 +7,6 @@
   "engines": { "node": ">=18" },
   "scripts": {
     "start": "node bin/score-service.js --config ../../config/config.example.json --source mock",
-    "test": "node --test ../../tests/"
+    "test": "node --test ../../tests/state.test.js ../../tests/mapping.test.js ../../tests/sse.test.js"
   }
 }
