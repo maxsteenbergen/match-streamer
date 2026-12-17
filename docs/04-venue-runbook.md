@@ -5,11 +5,13 @@
 1. Flash Raspberry Pi OS Lite (64-bit), boot with display + keyboard once.
 2. `sudo ./deploy/provision.sh` — installs ffmpeg, node, chromium, MediaMTX, systemd units.
 3. Edit `/etc/aspasia/config.json`:
-   - `app.contact` — YOUR contact address (this identifies your traffic to Nevobo).
-   - `match.metadataUrl` — the match URL (or set `components`).
-   - `overlay.scoreDelaySec` — 10–20 s recommended.
-   - `stream.distribution` — `dual-relay` (default), or `single` when upload < 8 Mbps.
+   - `app.contact` — YOUR contact address (this identifies your traffic to Nevobo). Set to `data@gvv-aspasia.nl`.
+   - `match.metadataUrl` — the match URL (or set `components`); usually left null — the admin page selects matches.
+   - `overlay.scoreDelaySec` — set ≈ measured viewer latency + 2 s (6 s in the 2026-12 home test; Twitch measured ~4 s). Keep in sync with `overlayRenderer.url ?delay=`.
+   - `output.mode` — `relay` (default: encoder → MediaMTX → pushers), or `single` when upload < 8 Mbps.
    - `encoder.type` — `libx264` (Pi 4/Pi 5, safe), `h264_v4l2m2m` (Pi 4 only), `h264_vaapi` (x86).
+
+   Every knob is documented in `docs/06-configuration.md`.
 4. Stream keys — never in the config, never in logs:
    ```
    sudo chmod 600 /etc/aspasia/secrets.env
@@ -34,10 +36,23 @@
    - Exposure: with `auto_exposure=1` (manual), tune `exposure_time_absolute` (≈157 ≈ 1/50 s; raise to 200–300 in a dark gym — motion blur is fine, flicker is worse).
    - Speak near the mic: check level and that the denoiser is not eating the whistle (`:8080/status`).
 4. **Dry run**: `./deploy/scripts/dry-run.sh local` and watch on a phone: `http://<pi>:8080/overlay?preview=1&delay=<configured>`. Confirm scoreboard, venue name, delay feel.
-5. **Data**: `http://<pi>:8080/status` must show `feed ok`. If it says `manual` (404 → no livescore): a volunteer opens `http://<pi>:8080/manual` on a phone and scores manually (big +1 buttons; undo exists). Keep last known score on the overlay meanwhile.
-6. **Go live**: on YouTube create the live event (title = teams, date), copy the key if not saved; do the same on Twitch if dual. The appliance starts pushing automatically ~10 min before the scheduled time (or `sudo systemctl restart aspasia-stream.service` to force).
+5. **Data**: `http://<pi>:8080/status` must show `feed ok`. If it says `manual` (404 → no livescore): a volunteer opens `http://<pi>:8080/manual` on a phone and scores manually (big +1 buttons; undo exists). Manual taps reach the stream in ~delay + platform latency (≈ 10 s with the 2026-12 settings). Keep last known score on the overlay meanwhile.
+6. **Go live**: on YouTube create the live event (title = teams, date), copy the key if not saved; do the same on Twitch if dual. The appliance starts pushing automatically (go-live defaults ON at boot), or use the admin page's **Ga live / Stop stream** toggle — it pauses/resumes the platform pushes without touching the overlay. `sudo systemctl restart aspasia-stream.service` forces a fresh push.
 7. **During**: watch `:8080/status` (encoder speed ≈ 1.0×, dropped frames ≈ 0, destinations `pushing`). If Twitch shows `shed`, the link is too slow — that's the adaptive system working; YouTube continues.
-8. **After**: the supervisor keeps streaming until the service is stopped (`sudo systemctl stop aspasia-stream.service`) or the config's match ends. Review the YouTube VOD for Content-ID music claims; trim/mute if needed.
+8. **After**: click **Stop stream** on the admin page (pauses the platform pushes; overlay/renderer stay warm) — or `sudo systemctl stop aspasia-stream.service` for a full stop. Review the YouTube VOD for Content-ID music claims; trim/mute if needed.
+
+### Operator quick reference (match day)
+
+| I want to… | Where |
+|---|---|
+| Pick / change the streamed match | `:8080/admin` → **kies** on a match |
+| Stream without a match (no scoreboard, logo only) | `:8080/admin` → **Geen wedstrijd** |
+| Start / stop pushing to platforms | `:8080/admin` → **Ga live / Stop stream** |
+| Score by hand | `:8080/manual` (+1 buttons, undo, serve, timeouts, new set, reset) |
+| Take the score away from the feed / give it back | `/manual`: any tap takes over; **↻ Live feed overnemen** hands it back |
+| Watch what the stream shows | `:8080/status` · overlay preview `:8080/overlay?preview=1&delay=0` |
+
+All operator actions need the Basic-auth login (user `aspasia` + `ASPASIA_UI_PASSWORD`). Watching (`/status`, overlay preview, `/api/state`) is open.
 
 ## Remote access (respects the "no other dependencies" rule)
 
@@ -64,7 +79,7 @@ The device runs an entire match with **zero inbound connectivity**: it only need
 | Flicker bands in video | `power_line_frequency=1`, lock exposure (§3) |
 | Encoder speed < 0.9 in status | CPU saturated → profile steps down automatically; consider `h264_v4l2m2m` (Pi 4) or lower capture resolution |
 | 429 in journal | you're hammering: check no second instance of score-service is running; the client cools down by itself |
-| Twitch shed repeatedly | venue upload < dual requirement → set `distribution: "single"` or `startProfile: "balanced"` |
+| Twitch shed repeatedly | venue upload < dual requirement → set `output.mode: "single"` or `startProfile: "balanced"` |
 | Pushers can't connect / MediaMTX rejects publish | relay URL must be exactly `rtmp://127.0.0.1:8000/aspasia` — the last URL segment IS the MediaMTX path name; `…/aspasia/live` is a different (unconfigured) path (verified 2026-12-10, see `deploy/mediamtx.yml`) |
 
 ## YouTube-specific notes (verified on the Mac rig, 2026-11-14)
@@ -138,7 +153,7 @@ five times. Verified there, applies to the Pi:
    Stream card — encoder state, fps, dupFrames and per-destination
    state. If it shows "niet beschikbaar", the supervisor isn't running.
 
-## Raspberry Pi 5 + CSI camera notes (built 2026-12-10, hardware bring-up pending)
+## Raspberry Pi 5 + CSI camera notes (verified live 2026-12-17, Camera Module 3 NoIR Wide)
 
 The Pi rig uses the CSI camera (Camera Module 3 Wide / Zero cam OV5647 —
 either works; pick per config), not a USB webcam:
@@ -150,13 +165,19 @@ either works; pick per config), not a USB webcam:
    `extraArgs`). Capturing at 1536×864 keeps the full wide FOV; the encoder
    scales to 1280×720. Switching cameras = config edit only (compare with the
    SAME scene, same output settings).
+   **`extraArgs` MUST include `"--codec", "yuv420"`** on current rpicam-vid:
+   without it, `rpicam-vid -o -` defaults to an ENCODED stream, stalls with
+   `cannot allocate output context` and delivers zero bytes (verified Pi 5 /
+   Debian 13). Verified full config: `"extraArgs": ["--codec", "yuv420",
+   "--flicker-period", "10000us"]`.
 2. **Camera process lifecycle.** `rpicam-vid` runs with `--timeout 0` until
    killed; if it dies the encoder is restarted with it (same pattern as the
    overlay renderer). The `aspasia` user needs the `video` and `render`
    groups (`provision.sh` sets this up).
 3. **50 Hz gym flicker** cannot use the UVC `power_line_frequency` control.
-   Instead lock the exposure to a multiple of 10 ms via `extraArgs`, e.g.
-   `"extraArgs": ["--shutter", "10000", "--awb", "auto"]` — tune in the
+   For the Camera Module 3: `"--flicker-period", "10000us"` (verified
+   2026-12-17); alternatively lock the exposure to a multiple of 10 ms via
+   `extraArgs`, e.g. `"--shutter", "10000", "--awb", "auto"` — tune in the
    actual venue.
 4. **NoIR color cast.** Both cameras are IR-filter-free → washed-out/pink
    colors under visible light. libcamera AWB compensates most of it; if a

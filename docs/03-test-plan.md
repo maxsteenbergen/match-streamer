@@ -5,7 +5,7 @@ Everything is testable **without a live match, without a camera and without inte
 ## 0. Unit tests (offline)
 
 ```
-node --test "tests/*.test.js"       # 21 tests: state model, mapping, SSE parser, delayed timeline
+node --test "tests/*.test.js"       # 24 tests: state model, mapping, SSE parser, delayed timeline
 ```
 
 ## 1. Score pipeline with mock data (no internet)
@@ -72,7 +72,7 @@ mkdir -p ~/mediamtx && curl -fsSL \
   | tar -xz -C ~/mediamtx
 
 cd aspasia-match-stream
-node --test "tests/*.test.js"        # 22 tests must pass
+node --test "tests/*.test.js"        # 24 tests must pass
 ```
 
 **Run a full rehearsal** (three terminals):

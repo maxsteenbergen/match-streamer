@@ -79,7 +79,7 @@ Upload per stream (video CBR + 128 kbps audio + ~5 % TCP/TLS overhead):
 | **high (default)** | 4,500 kbps | ≈ 4.9 Mbps | ≈ 4.9 Mbps | ≈ 9.8 Mbps | A 6.6 / B **13.3 Mbps** |
 | max-quality | 6,000 kbps | ≈ 6.4 Mbps | ≈ 6.4 Mbps | ≈ 12.8 Mbps | A 8.7 / B 17.3 Mbps |
 
-Decision rule implemented in the supervisor: start at the configured profile; **if measured link health says both destinations cannot be sustained, shed Twitch and continue at a lower profile on YouTube**; step back up with hysteresis (§ links: `apps/stream/bin/stream-supervisor.js`). If venue upload is known < 8 Mbps, configure `distribution: "single"`.
+Decision rule implemented in the supervisor: start at the configured profile; **if measured link health says both destinations cannot be sustained, shed Twitch and continue at a lower profile on YouTube**; step back up with hysteresis (§ links: `apps/stream/bin/stream-supervisor.js`). If venue upload is known < 8 Mbps, configure `output.mode: "single"`.
 
 ### Relay choice: MediaMTX vs Restreamer vs bare `tee`
 
@@ -92,7 +92,7 @@ Decision rule implemented in the supervisor: start at the configured profile; **
 | RAM/CPU on Pi 4 | 0 extra | ≈ 25–40 MB RAM, ≈ 1–3 % CPU | **300 MB+ RAM** (Docker + Node process), meaningful CPU; needs Docker daemon (memory + maintenance) |
 | Worth it? | OK for single-destination only | **Yes for dual**: tiny, licence-clean, gives the failure isolation the requirements demand | **No** — violates the "lightweight" constraint on ARM; convenience does not justify Docker on a Pi here |
 
-**Chosen: MediaMTX relay.** `tee` is retained as a config option (`distribution: "dual-tee"`) for minimal setups, accepting that a destination failure only heals when the supervisor restarts the encoder (brief glitch on both outputs).
+**Chosen: MediaMTX relay.** A `tee`-muxer variant was removed (2026-12-17): nothing configured it and the relay architecture supersedes it.
 
 ## 5. Overlay architecture (summary)
 

@@ -128,7 +128,20 @@ One canonical model; every producer (feed, manual, mock, replay) writes it; ever
 
 ## Score-delay design
 
-State changes are appended to a timeline. `GET /api/events?delay=15` (SSE) serves snapshots from `now − 15 s`, so the overlay never spoils the action ahead of the video latency. Overlay default delay is configured per venue; the browser preview can use `?delay=0`.
+State changes are appended to a timeline. `GET /api/events?delay=N` (SSE) serves snapshots from `now − N s`, so the overlay never spoils the action ahead of the video latency. Set N ≈ measured viewer latency + 2 s margin (6 s in the 2026-12 home test, Twitch measured ~4 s); the browser preview can use `?delay=0`. The scoreboard can never reach the viewer before the camera does — both ride the same encode.
+
+## Open-stream mode & go-live toggle
+
+- **Deselect** (`/api/deselect` or the admin page's **Geen wedstrijd**): drops the match, wipes state to idle (`mode: none`) and removes the persisted selection. The overlay hides the scoreboard AND the ticker (a fake 'Team A 0-0 Team B' on a live open stream is worse than none) and shows the club logo only. Its Nevobo probing stops.
+- **Go-live toggle** (`/api/stream-live`, admin page **Ga live / Stop stream**): writes `/run/aspasia/stream-live.json` (tmpfs — **defaults to ON after a reboot**, preserving plug-in-and-go) which the supervisor polls every 5 s to pause/resume the platform pushers; POST also starts/stops the systemd units via a scoped sudoers rule. The encoder and overlay keep running while paused — only the platform pushes stop.
+
+## Self-healing (three layers)
+
+1. **Overlay page watchdog**: reloads on a 20 s boot race (no state after load) or >15 s of SSE connection errors. Quiet-match silence is normal and does NOT reload.
+2. **Renderer CDP heartbeat**: a hung chromium freezes the page (DOM, timers, screencast) while the renderer node keeps re-sending the last frame — the renderer exits after 10 s of CDP silence; the supervisor restarts renderer + encoder (~10 s stream blip).
+3. **Supervisor restart + shed**: encoder/pusher exits reconnect with backoff; persistently failing destinations are shed and retried after a cooldown; the systemd watchdog restarts the score service if `/api/health` stops answering.
+
+Also verified: CDP screencast only samples on REAL main-thread paints — a fully static page produces zero frames and the encoder would composite the transparent startup frame forever. The overlay page therefore nudges a 1 px keepalive element once per resend tick (cheap main-thread paint) so captures always flow in every mode.
 
 ## Manual scoring (offline-first)
 
