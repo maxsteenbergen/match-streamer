@@ -90,7 +90,7 @@ recording makes these real:
 ## When implementing, also
 
 - Add `recordPath` disk-usage guard: refuse recording when the SSD is
-  >90% full (a full disk must never take the STREAM down — it can't, but
+  > 90% full (a full disk must never take the STREAM down — it can't, but
   verify: MediaMTX write failure must not crash the relay; test it).
 - Update `docs/06-configuration.md` (mediamtx.yml is currently documented
   as localhost-relay-only).

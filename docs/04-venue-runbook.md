@@ -5,11 +5,12 @@
 1. Flash Raspberry Pi OS Lite (64-bit), boot with display + keyboard once.
 2. `sudo ./deploy/provision.sh` — installs ffmpeg, node, chromium, MediaMTX, systemd units.
 3. Edit `/etc/aspasia/config.json`:
-   - `app.contact` — YOUR contact address (this identifies your traffic to Nevobo). Set to `data@gvv-aspasia.nl`.
-   - `match.metadataUrl` — the match URL (or set `components`); usually left null — the admin page selects matches.
-   - `overlay.scoreDelaySec` — set ≈ measured viewer latency + 2 s (6 s in the 2026-12 home test; Twitch measured ~4 s). Keep in sync with `overlayRenderer.url ?delay=`.
-   - `output.mode` — `relay` (default: encoder → MediaMTX → pushers), or `single` when upload < 8 Mbps.
-   - `encoder.type` — `libx264` (Pi 4/Pi 5, safe), `h264_v4l2m2m` (Pi 4 only), `h264_vaapi` (x86).
+    - `app.contact` — YOUR contact address (this identifies your traffic to Nevobo). Set to `data@gvv-aspasia.nl`.
+    - `match.metadataUrl` — the match URL (or set `components`); usually left null — the admin page selects matches.
+    - `overlay.scoreDelaySec` — set ≈ measured viewer latency + 2 s (6 s in the 2026-12 home test; Twitch measured ~4
+      s). Keep in sync with `overlayRenderer.url ?delay=`.
+    - `output.mode` — `relay` (default: encoder → MediaMTX → pushers), or `single` when upload < 8 Mbps.
+    - `encoder.type` — `libx264` (Pi 4/Pi 5, safe), `h264_v4l2m2m` (Pi 4 only), `h264_vaapi` (x86).
 
    Every knob is documented in `docs/06-configuration.md`.
 4. Stream keys — never in the config, never in logs:
@@ -29,64 +30,90 @@
 
 1. **Mount** the camera on a tripod behind/beside the court, facing the net, whole court in frame.
 2. **Network**: join the venue Wi-Fi (or plug wired — always prefer wired). Verify `ping api.nevobo.nl` works.
-   - **DNS pin**: the Pi resolves `api.nevobo.nl` via a fixed entry in `/etc/hosts` (and the cloud-init template `/etc/cloud/templates/hosts.debian.tmpl`, which regenerates `/etc/hosts` on boot) because filtered networks (KPN Secure Internet, verified on the home network 2026-12) return a wrong address for it. If `:8080/status` shows `programme unavailable: fetch failed` while other internet works, get the real IP from any working machine (`dig +short api.nevobo.nl A`) and update BOTH files — or ask the operator.
+    - **DNS pin**: the Pi resolves `api.nevobo.nl` via a fixed entry in `/etc/hosts` (and the cloud-init template
+      `/etc/cloud/templates/hosts.debian.tmpl`, which regenerates `/etc/hosts` on boot) because filtered networks (KPN
+      Secure Internet, verified on the home network 2026-12) return a wrong address for it. If `:8080/status` shows
+      `programme unavailable: fetch failed` while other internet works, get the real IP from any working machine (
+      `dig +short api.nevobo.nl A`) and update BOTH files — or ask the operator.
 3. **Camera & audio check** (`deploy/scripts/camera-setup.sh` ran at boot):
-   - Display a white shirt/paper under the gym lights. If you see pulsing bands → run
-     `v4l2-ctl -d /dev/video0 --set-ctrl=power_line_frequency=1` and re-check.
-   - Exposure: with `auto_exposure=1` (manual), tune `exposure_time_absolute` (≈157 ≈ 1/50 s; raise to 200–300 in a dark gym — motion blur is fine, flicker is worse).
-   - Speak near the mic: check level and that the denoiser is not eating the whistle (`:8080/status`).
-4. **Dry run**: `./deploy/scripts/dry-run.sh local` and watch on a phone: `http://<pi>:8080/overlay?preview=1&delay=<configured>`. Confirm scoreboard, venue name, delay feel.
-5. **Data**: `http://<pi>:8080/status` must show `feed ok`. If it says `manual` (404 → no livescore): a volunteer opens `http://<pi>:8080/manual` on a phone and scores manually (big +1 buttons; undo exists). Manual taps reach the stream in ~delay + platform latency (≈ 10 s with the 2026-12 settings). Keep last known score on the overlay meanwhile.
-6. **Go live**: on YouTube create the live event (title = teams, date), copy the key if not saved; do the same on Twitch if dual. The appliance starts pushing automatically (go-live defaults ON at boot), or use the admin page's **Ga live / Stop stream** toggle — it pauses/resumes the platform pushes without touching the overlay. `sudo systemctl restart aspasia-stream.service` forces a fresh push.
-7. **During**: watch `:8080/status` (encoder speed ≈ 1.0×, dropped frames ≈ 0, destinations `pushing`). If Twitch shows `shed`, the link is too slow — that's the adaptive system working; YouTube continues.
-8. **After**: click **Stop stream** on the admin page (pauses the platform pushes; overlay/renderer stay warm) — or `sudo systemctl stop aspasia-stream.service` for a full stop. Review the YouTube VOD for Content-ID music claims; trim/mute if needed.
+    - Display a white shirt/paper under the gym lights. If you see pulsing bands → run
+      `v4l2-ctl -d /dev/video0 --set-ctrl=power_line_frequency=1` and re-check.
+    - Exposure: with `auto_exposure=1` (manual), tune `exposure_time_absolute` (≈157 ≈ 1/50 s; raise to 200–300 in a
+      dark gym — motion blur is fine, flicker is worse).
+    - Speak near the mic: check level and that the denoiser is not eating the whistle (`:8080/status`).
+4. **Dry run**: `./deploy/scripts/dry-run.sh local` and watch on a phone:
+   `http://<pi>:8080/overlay?preview=1&delay=<configured>`. Confirm scoreboard, venue name, delay feel.
+5. **Data**: `http://<pi>:8080/status` must show `feed ok`. If it says `manual` (404 → no livescore): a volunteer opens
+   `http://<pi>:8080/manual` on a phone and scores manually (big +1 buttons; undo exists). Manual taps reach the stream
+   in ~delay + platform latency (≈ 10 s with the 2026-12 settings). Keep last known score on the overlay meanwhile.
+6. **Go live**: on YouTube create the live event (title = teams, date), copy the key if not saved; do the same on Twitch
+   if dual. The appliance starts pushing automatically (go-live defaults ON at boot), or use the admin page's **Ga
+   live / Stop stream** toggle — it pauses/resumes the platform pushes without touching the overlay.
+   `sudo systemctl restart aspasia-stream.service` forces a fresh push.
+7. **During**: watch `:8080/status` (encoder speed ≈ 1.0×, dropped frames ≈ 0, destinations `pushing`). If Twitch shows
+   `shed`, the link is too slow — that's the adaptive system working; YouTube continues.
+8. **After**: click **Stop stream** on the admin page (pauses the platform pushes; overlay/renderer stay warm) — or
+   `sudo systemctl stop aspasia-stream.service` for a full stop. Review the YouTube VOD for Content-ID music claims;
+   trim/mute if needed.
 
 ### Operator quick reference (match day)
 
-| I want to… | Where |
-|---|---|
-| Pick / change the streamed match | `:8080/admin` → **kies** on a match |
-| Stream without a match (no scoreboard, logo only) | `:8080/admin` → **Geen wedstrijd** |
-| Start / stop pushing to platforms | `:8080/admin` → **Ga live / Stop stream** |
-| Score by hand | `:8080/manual` (+1 buttons, undo, serve, timeouts, new set, reset) |
-| Take the score away from the feed / give it back | `/manual`: any tap takes over; **↻ Live feed overnemen** hands it back |
-| Watch what the stream shows | `:8080/status` · overlay preview `:8080/overlay?preview=1&delay=0` |
+| I want to…                                        | Where                                                                  |
+|---------------------------------------------------|------------------------------------------------------------------------|
+| Pick / change the streamed match                  | `:8080/admin` → **kies** on a match                                    |
+| Stream without a match (no scoreboard, logo only) | `:8080/admin` → **Geen wedstrijd**                                     |
+| Start / stop pushing to platforms                 | `:8080/admin` → **Ga live / Stop stream**                              |
+| Score by hand                                     | `:8080/manual` (+1 buttons, undo, serve, timeouts, new set, reset)     |
+| Take the score away from the feed / give it back  | `/manual`: any tap takes over; **↻ Live feed overnemen** hands it back |
+| Watch what the stream shows                       | `:8080/status` · overlay preview `:8080/overlay?preview=1&delay=0`     |
 
-All operator actions need the Basic-auth login (user `aspasia` + `ASPASIA_UI_PASSWORD`). Watching (`/status`, overlay preview, `/api/state`) is open.
+All operator actions need the Basic-auth login (user `aspasia` + `ASPASIA_UI_PASSWORD`). Watching (`/status`, overlay
+preview, `/api/state`) is open.
 
 ## Remote access (respects the "no other dependencies" rule)
 
-- **Default/primary**: venue LAN. SSH (`ssh aspasia@<pi>.local`) and the web UI on port 8080. If the venue gives the Pi an isolated guest network, ask for port 22/8080 to be reachable from the club rep's device.
-- **Desktop vs headless**: the Pi boots to the desktop (graphical.target) with VNC always available — chosen for "it just works". An idle desktop costs only ~2–5% CPU since the static-overlay change, so the stream doesn't care. If you ever want maximum headroom at the venue:
+- **Default/primary**: venue LAN. SSH (`ssh aspasia@<pi>.local`) and the web UI on port 8080. If the venue gives the Pi
+  an isolated guest network, ask for port 22/8080 to be reachable from the club rep's device.
+- **Desktop vs headless**: the Pi boots to the desktop (graphical.target) with VNC always available — chosen for "it
+  just works". An idle desktop costs only ~2–5% CPU since the static-overlay change, so the stream doesn't care. If you
+  ever want maximum headroom at the venue:
   ```bash
   sudo systemctl set-default multi-user.target   # headless from the next boot on
   sudo systemctl isolate graphical.target        # open the DE on demand (VNC-ready)
   sudo systemctl isolate multi-user.target       # close it again
   ```
   The web UI never needs a desktop.
-- If someone on the club board insists on controlling the box from outside the venue, the ONLY compliant options are **venue-side**: (a) venue forwards TCP 8080/22 with a strong password + key-only SSH, or (b) the club's own router runs WireGuard (both endpoints club-owned).
-- **OPTIONAL extra, flagged: Tailscale/Headscale/any tunnel service.** These violate the "no other dependencies" rule (third-party or self-hosted coordination). The system is deliberately NOT set up with them and is fully operable without them.
+- If someone on the club board insists on controlling the box from outside the venue, the ONLY compliant options are *
+  *venue-side**: (a) venue forwards TCP 8080/22 with a strong password + key-only SSH, or (b) the club's own router runs
+  WireGuard (both endpoints club-owned).
+- **OPTIONAL extra, flagged: Tailscale/Headscale/any tunnel service.** These violate the "no other dependencies" rule (
+  third-party or self-hosted coordination). The system is deliberately NOT set up with them and is fully operable
+  without them.
 
 ## Offline-first guarantee
 
-The device runs an entire match with **zero inbound connectivity**: it only needs outbound HTTPS to `api.nevobo.nl` (optional — manual scoring covers feed loss), the Mercure hub (same), and the platform ingests. The web UI, manual scoring, overlay, encoding and local recording all work on an isolated LAN segment. If even outbound internet dies, the overlay shows the last score; the volunteer scores manually; the stream resumes when connectivity returns.
+The device runs an entire match with **zero inbound connectivity**: it only needs outbound HTTPS to `api.nevobo.nl` (
+optional — manual scoring covers feed loss), the Mercure hub (same), and the platform ingests. The web UI, manual
+scoring, overlay, encoding and local recording all work on an isolated LAN segment. If even outbound internet dies, the
+overlay shows the last score; the volunteer scores manually; the stream resumes when connectivity returns.
 
 ## SD-card wear / read-only root (recommended hardening)
 
 - Logs go to journald (volatile by default with `Storage=volatile` in `journald.conf`) — no constant SD writes.
-- Optional: enable `raspi-config` overlayfs (read-only root) after the setup is final; the only writable dirs are `/run/aspasia` (tmpfs) and `/var/lib/aspasia` (captures; review and purge weekly).
+- Optional: enable `raspi-config` overlayfs (read-only root) after the setup is final; the only writable dirs are
+  `/run/aspasia` (tmpfs) and `/var/lib/aspasia` (captures; review and purge weekly).
 - Power loss is safe: no config is written during a match; systemd restarts everything on boot.
 
 ## Troubleshooting quick table
 
-| Symptom | Check / fix |
-|---|---|
-| Overlay shows "Team A/Team B" | metadata fetch failed → check `journalctl -u aspasia-score`; verify match URL; teams load once per hour |
-| Score frozen, badge "score delayed" | feed stalled → wait for auto-reconnect (90 s); check venue proxy/firewall blocks long-lived SSE (see assumptions doc) |
-| Flicker bands in video | `power_line_frequency=1`, lock exposure (§3) |
-| Encoder speed < 0.9 in status | CPU saturated → profile steps down automatically; consider `h264_v4l2m2m` (Pi 4) or lower capture resolution |
-| 429 in journal | you're hammering: check no second instance of score-service is running; the client cools down by itself |
-| Twitch shed repeatedly | venue upload < dual requirement → set `output.mode: "single"` or `startProfile: "balanced"` |
+| Symptom                                          | Check / fix                                                                                                                                                                                                      |
+|--------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Overlay shows "Team A/Team B"                    | metadata fetch failed → check `journalctl -u aspasia-score`; verify match URL; teams load once per hour                                                                                                          |
+| Score frozen, badge "score delayed"              | feed stalled → wait for auto-reconnect (90 s); check venue proxy/firewall blocks long-lived SSE (see assumptions doc)                                                                                            |
+| Flicker bands in video                           | `power_line_frequency=1`, lock exposure (§3)                                                                                                                                                                     |
+| Encoder speed < 0.9 in status                    | CPU saturated → profile steps down automatically; consider `h264_v4l2m2m` (Pi 4) or lower capture resolution                                                                                                     |
+| 429 in journal                                   | you're hammering: check no second instance of score-service is running; the client cools down by itself                                                                                                          |
+| Twitch shed repeatedly                           | venue upload < dual requirement → set `output.mode: "single"` or `startProfile: "balanced"`                                                                                                                      |
 | Pushers can't connect / MediaMTX rejects publish | relay URL must be exactly `rtmp://127.0.0.1:8000/aspasia` — the last URL segment IS the MediaMTX path name; `…/aspasia/live` is a different (unconfigured) path (verified 2026-12-10, see `deploy/mediamtx.yml`) |
 
 ## YouTube-specific notes (verified on the Mac rig, 2026-11-14)
@@ -98,13 +125,13 @@ These cost an evening to learn — do not relearn them at the venue:
    broadcast never activates: dashboard shows "no incoming data" while the
    encoder looks perfectly healthy. The encoder therefore always emits a
    **silent AAC track**. Two ways to generate it — only one is correct:
-   - ✅ `anullsrc` as a **filter_complex source** (generated on demand, in pts
-     sync with video) — this is what `profiles.js` does.
-   - ❌ `anullsrc` as a separate `-re`-paced lavfi **input**: the paced input
-     throttles the demux pipeline against the overlay PNG pipe and collapses
-     the filtergraph to ~2 unique fps — ffmpeg CFR-pads the rest, so the
-     video looks frozen/choppy everywhere (dup_frames ≈ 29/s). This was the
-     cause of a long "choppy video" hunt.
+    - ✅ `anullsrc` as a **filter_complex source** (generated on demand, in pts
+      sync with video) — this is what `profiles.js` does.
+    - ❌ `anullsrc` as a separate `-re`-paced lavfi **input**: the paced input
+      throttles the demux pipeline against the overlay PNG pipe and collapses
+      the filtergraph to ~2 unique fps — ffmpeg CFR-pads the rest, so the
+      video looks frozen/choppy everywhere (dup_frames ≈ 29/s). This was the
+      cause of a long "choppy video" hunt.
 2. **Transport: stunnel sidecar.** ffmpeg's RTMPS handshake fails on the
    brew build (`certificate verify failed`), and plain RTMP to Google's
    `:1935` is unreliable on some networks (measured ~30% TCP retransmits;

@@ -16,22 +16,22 @@ Chromium ─┘        (headless, HTML/CSS scoreboard)
 
 ## Deliverables map
 
-| Deliverable | Where |
-|---|---|
-| Recommendation memo (pipeline + distribution decision, comparison, bandwidth, licences) | `docs/01-memo.md` |
-| Architecture (diagram, data model, risks) | `docs/02-architecture.md` |
-| Test plan | `docs/03-test-plan.md` |
-| Configuration reference (every knob) | `docs/06-configuration.md` |
-| Local recording plan (parked) | `docs/07-recording-plan.md` |
-| Venue setup runbook | `docs/04-venue-runbook.md` |
-| Assumptions & open questions | `docs/05-assumptions.md` |
-| Provisioning + systemd units + relay config + scripts | `deploy/` |
-| Score service (Nevobo client, capture, replay, manual scoring, state model) | `apps/score-service/` |
-| Overlay (HTML/CSS, driven by local SSE) | `overlay/` |
-| Web UI (manual scoring page, status page) | `web/` |
-| Stream supervisor (single encode, per-destination pushers, link-health adaptation) | `apps/stream/` |
-| Overlay renderer (headless Chromium → FFmpeg frames) | `apps/overlay-renderer/` |
-| Example config | `config/config.example.json` |
+| Deliverable                                                                             | Where                        |
+|-----------------------------------------------------------------------------------------|------------------------------|
+| Recommendation memo (pipeline + distribution decision, comparison, bandwidth, licences) | `docs/01-memo.md`            |
+| Architecture (diagram, data model, risks)                                               | `docs/02-architecture.md`    |
+| Test plan                                                                               | `docs/03-test-plan.md`       |
+| Configuration reference (every knob)                                                    | `docs/06-configuration.md`   |
+| Local recording plan (parked)                                                           | `docs/07-recording-plan.md`  |
+| Venue setup runbook                                                                     | `docs/04-venue-runbook.md`   |
+| Assumptions & open questions                                                            | `docs/05-assumptions.md`     |
+| Provisioning + systemd units + relay config + scripts                                   | `deploy/`                    |
+| Score service (Nevobo client, capture, replay, manual scoring, state model)             | `apps/score-service/`        |
+| Overlay (HTML/CSS, driven by local SSE)                                                 | `overlay/`                   |
+| Web UI (manual scoring page, status page)                                               | `web/`                       |
+| Stream supervisor (single encode, per-destination pushers, link-health adaptation)      | `apps/stream/`               |
+| Overlay renderer (headless Chromium → FFmpeg frames)                                    | `apps/overlay-renderer/`     |
+| Example config                                                                          | `config/config.example.json` |
 
 ## Quick start (dev machine, no internet, no camera)
 
@@ -49,7 +49,6 @@ A Fedora VM runs the exact Pi pipeline (`v4l2` + ALSA + Chromium). Full recipe w
 a ready-made config in **`docs/03-test-plan.md` § 3b**; config template: `config/config.home-test.json`.
 Short version: RPM-Fusion ffmpeg + chromium + MediaMTX, three terminals (score-service →
 MediaMTX → stream-supervisor), watch `ffplay rtmp://127.0.0.1:8000/aspasia`.
-
 
 With a fake camera and a local encode (needs ffmpeg):
 
@@ -75,14 +74,14 @@ sudo reboot   # boots straight into streaming
 
 ## Source modes (all feed the same MatchState model)
 
-| Mode | Command |
-|---|---|
-| Live (production) | `--source nevobo --capture capture.jsonl` |
-| Manual | phone → `http://<pi>:8080/manual` (always available, offline-first) |
-| Mock | `--source mock` |
-| Replay capture | `--source replay:capture.jsonl --speed 2 --loop` |
-| Capture only | `node apps/score-service/bin/capture.js --match-url … --out capture.jsonl` |
-| Replay into running service | `node apps/score-service/bin/replay.js --file capture.jsonl --speed 2` |
+| Mode                        | Command                                                                    |
+|-----------------------------|----------------------------------------------------------------------------|
+| Live (production)           | `--source nevobo --capture capture.jsonl`                                  |
+| Manual                      | phone → `http://<pi>:8080/manual` (always available, offline-first)        |
+| Mock                        | `--source mock`                                                            |
+| Replay capture              | `--source replay:capture.jsonl --speed 2 --loop`                           |
+| Capture only                | `node apps/score-service/bin/capture.js --match-url … --out capture.jsonl` |
+| Replay into running service | `node apps/score-service/bin/replay.js --file capture.jsonl --speed 2`     |
 
 ## Licences (summary — full table in docs/01-memo.md)
 
