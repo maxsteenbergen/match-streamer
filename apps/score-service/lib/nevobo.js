@@ -242,6 +242,13 @@ export class NevoboClient {
   }
 
   /** Load metadata once now; also emitted by the bounded periodic refresh. */
+  /** Refetch metadata NOW (public): called after a manual reset, which wipes
+   *  the team names — without this the overlay would show placeholders until
+   *  the hourly refresh. */
+  async refreshMetadata() {
+    await this._emitMetadata();
+  }
+
   async _emitMetadata() {
     try {
       const meta = await this.fetchMetadata(true);
@@ -249,6 +256,11 @@ export class NevoboClient {
       else logger.warn(`metadata not found (404): ${this.metadataUrl}`);
     } catch (err) {
       logger.warn(`metadata fetch failed: ${err.message}`);
+      // one bounded retry: a failed fetch (e.g. network still settling at
+      // selection/boot) otherwise leaves placeholder team names for up to an
+      // hour. A 404 (match unknown) is NOT retried — the hourly timer covers
+      // pre-match cases.
+      setTimeout(() => { if (!this._stopped) this._emitMetadata().catch(() => {}); }, 20000);
     }
   }
 

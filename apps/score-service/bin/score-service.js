@@ -366,6 +366,10 @@ const server = new Server({
       }
       const prevMode = state.match.mode;
       manualAction(state, action);
+      // 'reset' wipes team names along with the score — refetch metadata
+      // immediately so the overlay keeps real names (else placeholders sit
+      // there until the hourly refresh).
+      if (action?.type === 'reset') activeSource?.client?.refreshMetadata?.().catch(() => {});
       const scoreAction = ['point', 'undo', 'next-set', 'correct-set', 'reset'].includes(action.type);
       if (scoreAction) {
         // deliberate: manual overrides feed — source events are now ignored
