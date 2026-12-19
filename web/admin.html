@@ -197,7 +197,7 @@ async function applyCam() {
     const r = await fetch('/api/cam-orientation', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body) });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || ('HTTP '+r.status));
-    $('cam-note').textContent = 'Toegepast — beeld komt in ±5 s terug';
+    $('cam-note').textContent = d.applied ? 'Toegepast — direct zichtbaar' : 'Opgeslagen — actief bij volgende streamstart';
     loadCam();
   } catch (e) {
     $('cam-note').textContent = 'Fout: ' + e.message;

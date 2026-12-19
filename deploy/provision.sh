@@ -54,6 +54,15 @@ cp -a "$REPO_DIR/deploy/scripts" "$INSTALL_DIR/deploy/"
 cp -a "$REPO_DIR/overlay" "$REPO_DIR/web" "$INSTALL_DIR/"
 # Only npm dependency of the whole project: `ws` (MIT) for the CDP connection
 (cd "$INSTALL_DIR/apps/overlay-renderer" && npm install --omit=dev)
+
+# zeromq: runtime camera-orientation command channel (score-service -> ffmpeg
+# zmq filter, loopback only). Optional but expected — without it an
+# orientation change applies at the next stream start instead of instantly.
+if (cd "$INSTALL_DIR/apps/score-service" && npm install --omit=dev zeromq); then
+  echo "zeromq installed"
+else
+  echo "WARN: zeromq install failed — orientation flips apply at next stream start" >&2
+fi
 # RNNoise model (optional; afftdn is the default denoiser and needs nothing).
 # PINNED to a commit — the old URL was doubly wrong (wrong repo casing +
 # std.rnnn doesn't exist) and silently 404'd since provisioning.

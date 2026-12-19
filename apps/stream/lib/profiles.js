@@ -18,6 +18,8 @@
 //   avfoundation macOS: FaceTime camera (+ optional its microphone, one input)
 //   file / lavfi-test  test sources (no camera needed)
 
+import { readCamOrientation, netFlipMap } from './orientation.js';
+
 export const PROFILES = {
   emergency:  { videoKbps: 1500 },
   low:        { videoKbps: 2500 },
@@ -30,6 +32,11 @@ export const OUTPUT_W = 1280;
 export const OUTPUT_H = 720;
 export const FPS = 30;
 export const GOP = FPS * 2; // 2 s keyframe interval — fits Twitch + YouTube
+
+// Control socket for runtime orientation flips (score-service → zmq →
+// filters). Loopback only: the socket is unauthenticated, so it must never
+// bind a routable interface.
+export const ORIENT_ZMQ_BIND = 'tcp://127.0.0.1:5555';
 
 /**
  * Build encoder argv.
@@ -130,6 +137,23 @@ export function buildEncoderArgs(opts) {
   }
 
   // ---- overlay input + video filter chain ----
+  // Runtime orientation: the camera always runs native; flips are applied in
+  // the filter graph as 4 branches (none/h/v/hv) picked by streamselect. The
+  // zmq filter brokers commands ("streamselect map N") from the score
+  // service on 127.0.0.1:5555 — an orientation change lands on the next
+  // frame with no restart and no stream blip (filter-flip design, spiked
+  // 2026-12-19 on the Pi). The flip happens BEFORE the overlay/drawtext so
+  // the scoreboard text is never mirrored.
+  const orient = readCamOrientation();
+  const { map: orientMap } = netFlipMap(orient);
+  // Quote + escape the colons: lavfi splits filter args on ':' and plain or
+  // quote-only forms of the endpoint fail to parse (verified on the Pi).
+  const zmqEscaped = ORIENT_ZMQ_BIND.replace(/:/g, '\\:');
+  const orientChain =
+    `[base]split=4[f0][fh][fv][fhv];` +
+    `[fh]hflip[fhp];[fv]vflip[fvp];[fhv]hflip,vflip[fhvp];` +
+    `[f0][fhp][fvp][fhvp]streamselect=inputs=4:map=${orientMap}[basef];` +
+    `[basef]zmq=b='${zmqEscaped}'[basez]`;
   let vchain;
   if (opts.overlay?.mode === 'pipe') {
     args.push(
@@ -150,13 +174,16 @@ export function buildEncoderArgs(opts) {
     );
     vchain = `[0:v]scale=${OUTPUT_W}:${OUTPUT_H}:flags=bicubic,setsar=1[base];` +
       `[${overlayIndex}:v]scale=${OUTPUT_W}:${OUTPUT_H},format=rgba[ov];` +
-      `[base][ov]overlay=0:0:format=auto,format=yuv420p[v]`;
+      `${orientChain};` +
+      `[basez][ov]overlay=0:0:format=auto,format=yuv420p[v]`;
   } else if (opts.overlay?.mode === 'drawtext') {
-    vchain = `[0:v]scale=${OUTPUT_W}:${OUTPUT_H}:flags=bicubic,setsar=1,` +
-      `drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:textfile=${opts.overlay.textFile}` +
+    vchain = `[0:v]scale=${OUTPUT_W}:${OUTPUT_H}:flags=bicubic,setsar=1[base];` +
+      `${orientChain};` +
+      `[basez]drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:textfile=${opts.overlay.textFile}` +
       ':reload=1:fontcolor=white:fontsize=34:box=1:boxcolor=black@0.75:boxborderw=18:x=(w-text_w)/2:y=24,format=yuv420p[v]';
   } else {
-    vchain = `[0:v]scale=${OUTPUT_W}:${OUTPUT_H}:flags=bicubic,setsar=1,format=yuv420p[v]`;
+    vchain = `[0:v]scale=${OUTPUT_W}:${OUTPUT_H}:flags=bicubic,setsar=1[base];` +
+      `${orientChain};[basez]format=yuv420p[v]`;
   }
 
   // ---- encode (once) ----
