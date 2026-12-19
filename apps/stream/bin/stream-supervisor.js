@@ -225,6 +225,35 @@ function stopRenderer() {
 }
 
 // ---------------- camera co-process (Pi CSI: rpicam-vid) ----------------
+// Runtime orientation (admin UI -> score service -> /var/lib file -> polled
+// here). Axis-aligned transforms only: the camera ISP rejects 90/270
+// ("transforms requiring transpose not supported" — verified 2026-12-19);
+// a side-mount needs a config edit with swapped width/height instead.
+const CAM_ORIENT_FILE = '/var/lib/aspasia/cam-orientation.json';
+function readCamOrientation() {
+  try {
+    const d = JSON.parse(readFileSync(CAM_ORIENT_FILE, 'utf8'));
+    return { rotate: Number(d.rotate) || 0, hflip: !!d.hflip, vflip: !!d.vflip };
+  } catch { return { rotate: 0, hflip: false, vflip: false }; }
+}
+function stripOrientationArgs(args) {
+  // --rotation takes a value; --hflip/--vflip are flags
+  const out = [];
+  for (let k = 0; k < args.length; k++) {
+    if (args[k] === '--rotation') { k++; continue; }
+    if (args[k] === '--hflip' || args[k] === '--vflip') continue;
+    out.push(args[k]);
+  }
+  return out;
+}
+function orientationArgs(o) {
+  const out = [];
+  if (o.rotate === 180) out.push('--rotation', '180');
+  if (o.hflip) out.push('--hflip');
+  if (o.vflip) out.push('--vflip');
+  return out;
+}
+let lastCamOrientation = null;
 // libcamera sensors are not readable by ffmpeg directly (raw Bayer device),
 // so rpicam-vid runs as a co-process doing the ISP conversion and streams
 // raw YUV420 frames on its stdout, which the encoder reads as a rawvideo
@@ -244,7 +273,8 @@ function startCamera() {
     '--timeout', '0', // run until killed (the default 5 s would end the feed)
     '--nopreview',
     '--output', '-',
-    ...(i.extraArgs || []), // e.g. exposure/AWB locks for 50 Hz gyms
+    ...stripOrientationArgs(i.extraArgs || []), // e.g. exposure/AWB locks for 50 Hz gyms
+    ...orientationArgs(readCamOrientation()),
   ];
   logger.info(`starting camera co-process: ${bin} ${i.width}x${i.height}@${i.fps || 30}`);
   camProc = spawn(bin, args, { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -688,7 +718,21 @@ async function main() {
 
   // Poll the go-live flag (toggled via admin UI). runDir is tmpfs so default
   // is ON after reboot — preserving the plug-in-and-go safe ritual.
-  setInterval(() => { syncLiveEnabled().catch(() => {}); }, 5000);
+  setInterval(() => {
+    syncLiveEnabled().catch(() => {});
+    // runtime camera orientation: a change restarts the camera co-process,
+    // whose exit cascades into an encoder restart with the new args (~5 s blip)
+    if (cfg.input?.mode === 'rpicam') {
+      const o = readCamOrientation();
+      const key = JSON.stringify(o);
+      if (lastCamOrientation === null) lastCamOrientation = key; // boot: already applied
+      else if (key !== lastCamOrientation) {
+        lastCamOrientation = key;
+        logger.info(`cam orientation changed: ${key} — restarting camera + encoder`);
+        stopCamera(); // rpicam-vid exit cascades: stopEncoder -> auto-restart
+      }
+    }
+  }, 5000);
 }
 
 function waitForRelay(url, timeoutMs) {

@@ -47,7 +47,22 @@
   <div class="sub">Selecteer een wedstrijd van de club — de livescore wordt direct opgehaald bij de Nevobo API.
     <span class="links"><a href="/manual">Handmatige score</a><a href="/status">Status</a><a href="/overlay?preview=1&delay=0">Overlay-voorbeeld</a></span>
   </div>
-  <div class="card row" style="justify-content:space-between;gap:12px;margin:10px 0 6px">
+    <div class="card row" style="justify-content:space-between;gap:12px;margin:10px 0 6px">
+    <div>
+      <div style="font-weight:700">Camera-oriëntatie</div>
+      <div class="meta" id="cam-note">–</div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center">
+      <select id="cam-rot" class="pick" style="padding:8px">
+        <option value="0">0°</option>
+        <option value="180">180° (ondersteboven)</option>
+      </select>
+      <label style="font-size:13px"><input type="checkbox" id="cam-hf"> H-spiegel</label>
+      <label style="font-size:13px"><input type="checkbox" id="cam-vf"> V-spiegel</label>
+      <button class="pick" id="cam-apply">Toepassen</button>
+    </div>
+  </div>
+<div class="card row" style="justify-content:space-between;gap:12px;margin:10px 0 6px">
     <div>
       <div style="font-weight:700">Live naar YouTube / Twitch</div>
       <div class="meta" id="live-note">Status laden…</div>
@@ -168,7 +183,31 @@ async function pollMode() {
   setTimeout(pollMode, 5000);
 }
 
-let liveEnabled = null;
+let camOrientation = { rotate: 0, hflip: false, vflip: false };
+async function loadCam() {
+  try {
+    camOrientation = await (await fetch('/api/cam-orientation')).json();
+    $('cam-rot').value = String(camOrientation.rotate);
+    $('cam-hf').checked = !!camOrientation.hflip;
+    $('cam-vf').checked = !!camOrientation.vflip;
+    $('cam-note').textContent = 'Toegepast: ' + camOrientation.rotate + '°' + (camOrientation.hflip ? ' + H' : '') + (camOrientation.vflip ? ' + V' : '');
+  } catch { $('cam-note').textContent = 'onleesbaar'; }
+}
+async function applyCam() {
+  const btn = $('cam-apply'); btn.disabled = true;
+  try {
+    const body = { rotate: Number($('cam-rot').value), hflip: $('cam-hf').checked, vflip: $('cam-vf').checked };
+    const r = await fetch('/api/cam-orientation', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || ('HTTP '+r.status));
+    $('cam-note').textContent = 'Toegepast — beeld komt in ±5 s terug';
+    loadCam();
+  } catch (e) {
+    $('cam-note').textContent = 'Fout: ' + e.message;
+  } finally { btn.disabled = false; }
+}
+$('cam-apply').onclick = applyCam;
+loadCam();let liveEnabled = null;
 let liveService = null;
 async function loadLive() {
   try {

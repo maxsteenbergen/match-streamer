@@ -88,7 +88,7 @@ export class Server {
     // config server.password (discouraged). Unset → open (dev / home test).
     // Reads stay open: /status, /overlay, /api/state, /api/events (SSE),
     // /api/health — the status page and the Chromium renderer never log in.
-    if (['/manual', '/admin', '/api/manual', '/api/select', '/api/deselect', '/api/inject'].includes(p) && this.password) {
+    if (['/manual', '/admin', '/api/manual', '/api/select', '/api/deselect', '/api/inject', '/api/cam-orientation'].includes(p) && this.password) {
       const ok = this._checkBasicAuth(req);
       if (!ok) {
         res.writeHead(401, {
@@ -113,6 +113,7 @@ export class Server {
     if (p === '/api/matches') return this._apiMatches(res);
     if (p === '/api/live') return this._apiLive(req, res);
     if (p === '/api/inject') return this._apiInject(req, res);
+    if (p === '/api/cam-orientation') return this._apiCamOrientation(req, res);
     if (p === '/api/select') return this._apiSelect(req, res);
     if (p === '/api/deselect') return this._apiDeselect(req, res);
     if (p === '/api/state') return this._json(res, this.opts.store.getState());
@@ -411,6 +412,33 @@ export class Server {
       serviceActive = await new Promise((resolve) => _execFile('systemctl', ['is-active', 'aspasia-stream.service'], { timeout: 5000 }, (_e, out) => resolve(String(out||'').trim() === 'active')));
     } catch { /* */ }
     return this._json(res, { ...(await this._readStreamLive()), serviceActive });
+  }
+
+  // ---- camera orientation for the rpicam CSI input (admin UI control).
+  // Written to a persistent file; the stream supervisor polls it and
+  // restarts the camera/encoder with the new rpicam-vid args (~5 s blip).
+  // Only 0/180 + hflip/vflip: the camera ISP rejects transforms requiring
+  // transpose (90/270) — verified 2026-12-19.
+  async _apiCamOrientation(req, res) {
+    if (req.method === 'POST') {
+      const body = await this._readJson(req, res);
+      if (body === null) return;
+      const rotate = Number(body?.rotate) || 0;
+      if (![0, 180].includes(rotate)) {
+        return this._json(res, { error: 'rotate must be 0 or 180 — the camera ISP does not support 90/270' }, 400);
+      }
+      const hflip = !!body?.hflip, vflip = !!body?.vflip;
+      await mkdir('/var/lib/aspasia', { recursive: true }).catch(() => {});
+      await writeFile('/var/lib/aspasia/cam-orientation.json', JSON.stringify({ rotate, hflip, vflip }) + '\n').catch(() => {});
+      logger.info(`cam-orientation: rotate=${rotate} hflip=${hflip} vflip=${vflip}`);
+      return this._json(res, { ok: true, rotate, hflip, vflip });
+    }
+    try {
+      const d = JSON.parse(await readFile('/var/lib/aspasia/cam-orientation.json', 'utf8'));
+      return this._json(res, { rotate: Number(d.rotate) || 0, hflip: !!d.hflip, vflip: !!d.vflip });
+    } catch {
+      return this._json(res, { rotate: 0, hflip: false, vflip: false });
+    }
   }
 
   // ---- POST /api/inject {raw}: feed one captured raw livescore event into
