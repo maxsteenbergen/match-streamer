@@ -1,6 +1,16 @@
 # Plan: camera feeder — keep the stream alive across camera restarts
 
-Status: **planned, not implemented**. Branch: `camera-feeder`.
+Status: **attempted and reverted (2026-12-19)** — the feeder worked in unit
+tests but the live pipeline hit three stacked stdio problems (Node does
+not auto-pipe a passed stream into a child's fd >= 3; the encoder's
+rawvideo input treats a held pipe's EOF as fatal; the feeder's sync
+writes spun on a non-blocking socket). The orientation requirement is
+met by the simpler path instead: the orientation applies at the NEXT
+stream start (`/api/cam-orientation` + the admin control work; restart
+the stream unit to apply — a ~5 s blip + platform reconnect cycle).
+The pump/stdio lessons are in the git history of this branch if the
+feeder is ever revisited (e.g. with the encoder reading from a NAMED
+FIFO instead of a spawned pipe, which sidesteps the pump entirely).
 
 ## Requirement (owner, 2026-12-19)
 
