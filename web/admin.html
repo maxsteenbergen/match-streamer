@@ -53,10 +53,7 @@
       <div class="meta" id="cam-note">–</div>
     </div>
     <div style="display:flex;gap:8px;align-items:center">
-      <select id="cam-rot" class="pick" style="padding:8px">
-        <option value="0">0°</option>
-        <option value="180">180° (ondersteboven)</option>
-      </select>
+      <label style="font-size:13px"><input type="checkbox" id="cam-rot"> 180° (ondersteboven)</label>
       <label style="font-size:13px"><input type="checkbox" id="cam-hf"> H-spiegel</label>
       <label style="font-size:13px"><input type="checkbox" id="cam-vf"> V-spiegel</label>
       <button class="pick" id="cam-apply">Toepassen</button>
@@ -187,7 +184,7 @@ let camOrientation = { rotate: 0, hflip: false, vflip: false };
 async function loadCam() {
   try {
     camOrientation = await (await fetch('/api/cam-orientation')).json();
-    $('cam-rot').value = String(camOrientation.rotate);
+    $('cam-rot').checked = Number(camOrientation.rotate) === 180;
     $('cam-hf').checked = !!camOrientation.hflip;
     $('cam-vf').checked = !!camOrientation.vflip;
     $('cam-note').textContent = 'Toegepast: ' + camOrientation.rotate + '°' + (camOrientation.hflip ? ' + H' : '') + (camOrientation.vflip ? ' + V' : '');
@@ -196,7 +193,7 @@ async function loadCam() {
 async function applyCam() {
   const btn = $('cam-apply'); btn.disabled = true;
   try {
-    const body = { rotate: Number($('cam-rot').value), hflip: $('cam-hf').checked, vflip: $('cam-vf').checked };
+    const body = { rotate: $('cam-rot').checked ? 180 : 0, hflip: $('cam-hf').checked, vflip: $('cam-vf').checked };
     const r = await fetch('/api/cam-orientation', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body) });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || ('HTTP '+r.status));
