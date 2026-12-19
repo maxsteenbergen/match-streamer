@@ -325,6 +325,12 @@ function startDevSource() {
 const server = new Server({
   host: cfg.server.host,
   port: cfg.server.port,
+  // Boot default for the go-live flag when /run/aspasia/stream-live.json is
+  // absent (tmpfs). Must match the supervisor's fail-closed default — the
+  // dashboard must not claim "streaming" when the truth is unknown
+  // (2026-12-19: default-ON here vs OFF in the supervisor showed AAN on the
+  // dashboard all day while nothing was pushed).
+  autoStreamOnBoot: cfg.stream?.autoStreamOnBoot === true,
   assetsDir: cfg.assetsDir,
   // env ASPASIA_UI_PASSWORD is preferred (secrets.env); --insecure opts out of
   // the fail-closed localhost binding when no password is set (dev only)

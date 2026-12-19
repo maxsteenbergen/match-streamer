@@ -372,7 +372,12 @@ export class Server {
     try {
       const d = JSON.parse(await readFile(this._streamLivePath(), 'utf8'));
       return { enabled: d.enabled !== false };
-    } catch { return { enabled: true }; } // default ON
+    } catch {
+      // No session flag (fresh boot, tmpfs wiped): report the supervisor's
+      // fail-closed boot default, not a hardcoded ON — the dashboard must
+      // never claim "streaming" when the truth is unknown.
+      return { enabled: this.opts.autoStreamOnBoot === true };
+    }
   }
   async _apiStreamLive(req, res) {
     if (req.method === 'POST') {
