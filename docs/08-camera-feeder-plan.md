@@ -319,3 +319,51 @@ A standalone spike under /tmp/fifo-spike/ (no production touch):
 mkfifo + a Node writer (index-tagged synthetic frames, absolute-deadline
 pacing) + ffmpeg killed/respawned 10× over 60 s + a contiguity check.
 Production keeps the next-start orientation fallback until it passes.
+
+---
+
+## FIFO spike result (executed 2026-07-XX on the Pi) — **FAIL → permanent revert**
+
+Spike ran under `/tmp/fifo-spike/`, no production touch. Real frame size
+(2304×1296 YUV420, 4,478,976 B/frame), index-tagged frames (BE uint32 in the
+first 4 bytes), absolute-deadline pacing, 10 ffmpeg generations killed with
+SIGKILL every 5 s, then a mid-frame-cut phase (with and without padding).
+Writer produced 1,561 frames over 75 s.
+
+| gen | decodable frames | first indices |
+|-----|------------------|---------------|
+| 0   | 71               | 0, 1, 2, 3 …  |
+| 1   | 89               | 129, 130, 132 … |
+| 2   | 75 (then garbage)| 255, then reset to 1, 2, 3 |
+| 3   | 92               | 132, 133, 134 … (backward jump) |
+| 4–9 | **0**            | all zeros     |
+| cut | **0**            | all zeros     |
+
+**Every generation after the first three decoded 470+ frames with not one
+recoverable frame index.** The stream byte-shifts at each encoder death and
+never re-aligns. Mid-frame-cut padding was never even exercised — the stream
+was already unrecoverable by then.
+
+### Why the FIFO does not fix failure 2
+
+The named FIFO solves EOF (O_RDWR keeps the pipe alive) and O_NONBLOCK
+(blocking fd, no spin) — both confirmed working: ffmpeg never printed
+"Immediate exit requested" and decoded continuously for the full 75 s.
+**But it does not solve alignment.** When ffmpeg dies, the bytes it had
+already pulled into its internal AVIO buffer vanish with the process: the
+FIFO's read pointer has advanced past them, so the next ffmpeg instance
+starts mid-frame at an offset the feeder cannot know. The rawvideo demuxer
+has no resync mechanism, so every subsequent frame is garbage. The shift is
+invisible to the feeder (bytes_consumed = written − FIONREAD, but consumed ≠
+demuxed), so no feeder-side logic can recover it without reading ffmpeg's
+mind. The only real fix is drain-and-realign after every encoder death — a
+fourth round of fixes we pre-committed not to pursue.
+
+### Decision (per the bar agreed before the spike)
+
+- Spike failed → **camera-feeder branch is dead. Do not merge. Keep it for
+  the record only.**
+- Production orientation control stays as shipped on `main`:
+  `/api/cam-orientation` applies at the next stream-unit restart
+  (~5 s blip + platform reconnect). This is the permanent behaviour.
+- No further feeder iterations.
