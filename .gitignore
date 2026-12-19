@@ -11,3 +11,4 @@ node_modules/
 
 # Third-party doc snapshots (stale, huge) — fetch from api.nevobo.nl instead
 Nevobo API.webarchive
+.idea

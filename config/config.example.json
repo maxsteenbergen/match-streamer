@@ -54,6 +54,7 @@
   "stream": {
     "startProfile": "high",
     "maxProfile": "high",
+    "autoStreamOnBoot": false,
     "_comment": "dual-relay = encoder → MediaMTX → per-destination pushers. single = direct push to first enabled destination."
   },
   "encoder": {

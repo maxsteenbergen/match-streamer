@@ -388,10 +388,7 @@ export class Server {
       }
       await mkdir(this.opts.runDir, { recursive: true }).catch(() => {});
       await writeFile(this._streamLivePath(), JSON.stringify({ enabled: body.enabled, at: new Date().toISOString() }) + '\n');
-      // persist the last toggle: the /run flag is tmpfs (wiped at boot), so
-      // the supervisor falls back to this file to know the boot default
-      await mkdir('/var/lib/aspasia', { recursive: true }).catch(() => {});
-      await writeFile('/var/lib/aspasia/stream-live-default.json', JSON.stringify({ enabled: body.enabled }) + '\n').catch(() => {});
+
       logger.info(`stream-live: ${body.enabled ? 'enabled' : 'disabled'}`);
       // Also start/stop the systemd units so the button works even when the
       // supervisor isn't running. Needs the sudoers rule installed by

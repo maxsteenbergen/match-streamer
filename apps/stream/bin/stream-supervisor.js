@@ -627,18 +627,15 @@ let stopping = false;
 let liveEnabled = true;
 
 async function readLiveEnabled() {
-  // The /run flag is tmpfs: wiped at boot and briefly torn during writes.
-  // On missing/corrupt file, fall back to the PERSISTENT last toggled state
-  // (written by the score service on every toggle) — boot resumes the last
-  // session's state instead of racing a default. Unreadable both → OFF
-  // (fail closed, matching the fail-closed HTTP server).
-  for (const f of [join(runDir, 'stream-live.json'), join(stateDir, 'stream-live-default.json')]) {
-    try {
-      const d = JSON.parse(await readFile(f, 'utf8'));
-      return d.enabled !== false;
-    } catch { /* try next */ }
-  }
-  return false;
+  // Boot default = config preference stream.autoStreamOnBoot (fail closed:
+  // unset = OFF). The /run flag (tmpfs) is the SESSION toggle: the admin
+  // page's Ga live / Stop stream writes it, and it wins until the next
+  // reboot.
+  try {
+    const d = JSON.parse(await readFile(join(runDir, 'stream-live.json'), 'utf8'));
+    return d.enabled !== false;
+  } catch { /* fall through to config */ }
+  return cfg.stream?.autoStreamOnBoot === true;
 }
 
 async function syncLiveEnabled() {
