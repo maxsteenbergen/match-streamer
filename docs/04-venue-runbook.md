@@ -47,9 +47,8 @@
    `http://<pi>:8080/manual` on a phone and scores manually (big +1 buttons; undo exists). Manual taps reach the stream
    in ~delay + platform latency (≈ 10 s with the 2026-12 settings). Keep last known score on the overlay meanwhile.
 6. **Go live**: on YouTube create the live event (title = teams, date), copy the key if not saved; do the same on Twitch
-   if dual. The appliance starts pushing automatically (go-live defaults ON at boot), or use the admin page's **Ga
-   live / Stop stream** toggle — it pauses/resumes the platform pushes without touching the overlay.
-   `sudo systemctl restart aspasia-stream.service` forces a fresh push.
+   if dual. Then click **Ga live** on the admin page — the boot default is OFF (`stream.autoStreamOnBoot: false`),
+   the stream does not push until you say so. `sudo systemctl restart aspasia-stream.service` forces a fresh push.
 7. **During**: watch `:8080/status` (encoder speed ≈ 1.0×, dropped frames ≈ 0, destinations `pushing`). If Twitch shows
    `shed`, the link is too slow — that's the adaptive system working; YouTube continues.
 8. **After**: click **Stop stream** on the admin page (pauses the platform pushes; overlay/renderer stay warm) — or

@@ -85,6 +85,7 @@ Keys are read once at supervisor start — rotating one needs a supervisor resta
 | `destinations.<name>.enabled`                    | —                               | `true`/`false` per platform                                                                                 |
 | `destinations.<name>.ingest`                     | —                               | RTMPS ingest URL                                                                                            |
 | `destinations.<name>.keyEnv` / `.keyFile`        | —                               | Where the stream key comes from                                                                             |
+| `stream.autoStreamOnBoot`                        | `false`                         | Go-live state at boot when no session flag exists: `true` = platforms push automatically, `false` = boot dark, start via the admin toggle. The admin Ga live / Stop stream toggle is a SESSION override (tmpfs) — it wins until the next reboot                      |
 | `destinations.<name>.restartCooldownSec`         | `0`                             | Min seconds between retries (YouTube Stream-now: ≥300)                                                      |
 | `adapt.windowCount`                              | `2`                             | Consecutive congested 10 s windows before a step-down                                                       |
 | `adapt.stepUpWindows`                            | `30`                            | Stable windows (≈5 min) before a step-up                                                                    |
@@ -141,9 +142,9 @@ Keys are read once at supervisor start — rotating one needs a supervisor resta
 
 ## 6. Behavioural defaults worth knowing
 
-- **Go-live defaults ON after a reboot** (`/run/aspasia/stream-live.json` is tmpfs): a fresh boot streams automatically
-  once networking is up. The admin toggle writes the flag AND starts/stops the systemd units (passwordless sudoers rule
-  from `provision.sh`).
+- **Go-live at boot = config preference** `stream.autoStreamOnBoot` (default OFF — fail closed). The admin Ga live / Stop stream
+  toggle writes a tmpfs session flag AND starts/stops the systemd units; the toggle is a session override that wins
+  until the next reboot.
 - **Match selection survives a service restart but NOT a reboot** (`selection.json` lives on tmpfs). Auto-select fills
   the gap on reboot.
 - **Manual override**: any scoring action takes the score away from the feed (`match.manualOverride`); feed events are
