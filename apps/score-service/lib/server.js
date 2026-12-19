@@ -12,6 +12,7 @@ import { mapLivescoreEvent } from './mapping/nevobo.js';
 import { applyLivescore, emptyState } from './state.js';
 import { fetchTimeout, nevoboCooldown, sleep } from './util.js';
 import { logger } from './logger.js';
+import { netFlipMap } from '../../stream/lib/orientation.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = join(HERE, '..', '..', '..', 'web');
@@ -414,24 +415,43 @@ export class Server {
     return this._json(res, { ...(await this._readStreamLive()), serviceActive });
   }
 
-  // ---- camera orientation for the rpicam CSI input (admin UI control).
-  // Written to a persistent file; the stream supervisor polls it and
-  // restarts the camera/encoder with the new rpicam-vid args (~5 s blip).
-  // Only 0/180 + hflip/vflip: the camera ISP rejects transforms requiring
-  // transpose (90/270) — verified 2026-12-19.
+  // ---- camera orientation (admin UI control). Persisted to a file, then
+  // pushed into the running ffmpeg via its zmq command socket: the flip
+  // lands on the next frame with no restart and no stream blip. If ffmpeg
+  // is not running (or zeromq is unavailable) the state still persists and
+  // the orientation applies at the next stream start (initial streamselect
+  // map, profiles.js). Axis-aligned transforms only: the filter graph has no
+  // 90/270 branches (they would swap width/height).
   async _apiCamOrientation(req, res) {
     if (req.method === 'POST') {
       const body = await this._readJson(req, res);
       if (body === null) return;
       const rotate = Number(body?.rotate) || 0;
       if (![0, 180].includes(rotate)) {
-        return this._json(res, { error: 'rotate must be 0 or 180 — the camera ISP does not support 90/270' }, 400);
+        return this._json(res, { error: 'rotate must be 0 or 180 — the filter graph only carries axis-aligned flips' }, 400);
       }
       const hflip = !!body?.hflip, vflip = !!body?.vflip;
       await mkdir('/var/lib/aspasia', { recursive: true }).catch(() => {});
       await writeFile('/var/lib/aspasia/cam-orientation.json', JSON.stringify({ rotate, hflip, vflip }) + '\n').catch(() => {});
       logger.info(`cam-orientation: rotate=${rotate} hflip=${hflip} vflip=${vflip}`);
-      return this._json(res, { ok: true, rotate, hflip, vflip });
+      const { map } = netFlipMap({ rotate, hflip, vflip });
+      let applied = false, detail = '';
+      try {
+        const zmq = (await import('zeromq').then(m => m.default ?? m).catch(() => null));
+        if (!zmq) throw new Error('zeromq module not installed');
+        const sock = new zmq.Request();
+        sock.receiveTimeout = 2000;
+        sock.connect('tcp://127.0.0.1:5555');
+        await sock.send(`streamselect map ${map}`);
+        const [reply] = await sock.receive();
+        applied = reply.toString().startsWith('0');
+        if (!applied) detail = reply.toString().trim();
+        sock.close();
+      } catch (e) {
+        detail = e.message;
+      }
+      logger.info(`cam-orientation applied=${applied} map=${map}${detail ? ` (${detail})` : ''}`);
+      return this._json(res, { ok: true, rotate, hflip, vflip, applied, detail });
     }
     try {
       const d = JSON.parse(await readFile('/var/lib/aspasia/cam-orientation.json', 'utf8'));

@@ -127,6 +127,9 @@ Keys are read once at supervisor start — rotating one needs a supervisor resta
 | `POST /api/manual`        | **Basic** | Manual actions: `point`, `undo`, `serve`, `timeout`, `timeout-end`, `next-set`, `correct-set`, `reset`, `resume-feed` |
 | `POST /api/inject`        | **Basic** | `{"raw": <captured event>}` — feed a captured event (replay.js target)                                                |
 | `GET /api/live?code=X`    | open      | One gated `/live` probe for ANOTHER match (overlay ticker)                                                            |
+| `GET /api/cam-orientation`  | **Basic** | Current camera orientation (`{rotate, hflip, vflip}`) |
+| `POST /api/cam-orientation` | **Basic** | `{"rotate": 0\|180, "hflip": bool, "vflip": bool}` — applied on the **next frame**, no restart. 90/270 unsupported (would swap width/height). Needs `zeromq` installed for score-service (provision.sh does it); without it the change applies at next stream start. |
+
 
 ## 5. Overlay page URL params
 
