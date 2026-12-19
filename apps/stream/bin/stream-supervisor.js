@@ -37,6 +37,7 @@ setLogLevel(args['log-level']);
 
 let cfg = await readConfig(args.config);
 const runDir = cfg.runDir || '/run/aspasia';
+const stateDir = '/var/lib/aspasia';
 
 // Secrets: cfg.secretsFile, else .env / secrets.env next to the config or cwd.
 const secrets = {};
@@ -626,10 +627,18 @@ let stopping = false;
 let liveEnabled = true;
 
 async function readLiveEnabled() {
-  try {
-    const d = JSON.parse(await readFile(join(runDir, 'stream-live.json'), 'utf8'));
-    return d.enabled !== false;
-  } catch { return true; } // default ON (plug-in-and-go)
+  // The /run flag is tmpfs: wiped at boot and briefly torn during writes.
+  // On missing/corrupt file, fall back to the PERSISTENT last toggled state
+  // (written by the score service on every toggle) — boot resumes the last
+  // session's state instead of racing a default. Unreadable both → OFF
+  // (fail closed, matching the fail-closed HTTP server).
+  for (const f of [join(runDir, 'stream-live.json'), join(stateDir, 'stream-live-default.json')]) {
+    try {
+      const d = JSON.parse(await readFile(f, 'utf8'));
+      return d.enabled !== false;
+    } catch { /* try next */ }
+  }
+  return false;
 }
 
 async function syncLiveEnabled() {
