@@ -172,3 +172,78 @@ rpicam-vid ──stdout──▶ feeder ──stdout──▶ ffmpeg encoder
 - Runtime rotation without any freeze (needs ISP support for 90/270 or
   an ffmpeg-side dynamic rotate — the ISP rejects transposes)
 - Recording (parked in docs/07)
+
+---
+
+## Implementation findings (2026-12-19, attempted + reverted)
+
+The plan was executed on this branch. The feeder core passed its unit tests
+(frame alignment, hold cadence, mid-frame cut, realignment — 6/6) and the
+wiring worked: the encoder started, the camera started under the feeder's
+ownership, the first frames flowed. The live pipeline then failed in three
+stacked ways, each only visible after the previous was fixed:
+
+1. **Node does not auto-pipe a passed stream into a child's fd ≥ 3.**
+   `stdio[camFd] = feederProc.stdout` created a socketpair whose parent
+   side nobody pumped — the encoder starved at fps 0. Fix attempt: an
+   explicit supervisor-side pump (`feederProc.stdout.on('data') →
+   `encoderProc.stdio[camFd].write()`, pause/resume on backpressure).
+
+2. **The encoder's rawvideo input treats a held pipe's EOF as fatal.**
+   With the pump in place the encoder started, but every camera death
+   (the normal orientation flow) still killed the encoder once its input
+   pipe closed — the hold only delays the EOF, it does not prevent the
+   pipe close when the supervisor respawns the feeder+encoder together.
+
+3. **The feeder's writes through `process.stdout` / `fs.writeSync` on the
+   Node-stdio socketpair spun at 100% CPU with zero bytes delivered.**
+   writeSync on the non-blocking stdio socketpair returns/throws EAGAIN
+   (the parent-side pump is not draining at that moment), and both a
+   busy-wait retry and a paced retry left the feeder spinning while the
+   pipeline stalled. Symptom chain observed: encoder fps 0 →
+   "Error during demuxing: Immediate exit requested" → the systemd
+   watchdog restart → repeat every ~2.5 min.
+
+Compounding factors that made the first live run look healthy and then
+degrade: the admin UI's runtime orientation control wrote the orientation
+file (rotate=180 + hflip from the venue mount), so every restart cycle
+restarted the camera under the feeder while the state file said the
+opposite of what the first tests had verified.
+
+### What worked (keep these regardless)
+
+- The static match strip, the CPU thread caps, the orphan cleanup, the
+  CDP heartbeat, the DNS pin, `--codec yuv420` — all verified live.
+- The orientation control itself: `/api/cam-orientation` + the admin card
+  + the persistent file. It applies at the next stream-unit restart
+  (~5 s blip + a platform reconnect cycle). The simpler path (apply at
+  the next stream start, not mid-stream) is what production uses now.
+
+### Open questions for a smarter agent
+
+The parent agent burned three fix rounds on the Node stdio path and
+recommends against continuing on this architecture without new insight.
+The requirement stands (orientation switch mid-stream without dropping
+the platform pushes). Questions:
+
+1. **Is there a fundamentally different data path** that keeps ONE ffmpeg
+   encode alive across a camera co-process restart on Node 20/libuv?
+   (Named FIFO instead of a spawned pipe? A Unix socket with a real
+   protocol? ffmpeg's `-protocol_whitelist` + a file source with
+   `readrate`? A double-encoder with an RTMP-level relay switchover?)
+2. **Is WebRTC the wrong layer for the preview** and would an MJPEG or
+   HLS snapshot endpoint on the score service be the better aiming tool
+   (sub-second delay is not required for aiming)?
+3. **Is mid-stream orientation switching actually required**, or is
+   "apply at the next stream start" (between matches/sets) enough for
+   the venue reality — the operator is normally not at the Pi's physical
+   location mid-match either?
+4. **Is the 100% CPU spin during writeSync-retry a Node bug** (writeSync
+   on a non-blocking socketpair returning EAGAIN instead of blocking),
+   and is there a flag/library (e.g. spawning the feeder's stdout as a
+   FILE type, or `fcntl` O_NONBLOCK clearing via a tiny native addon)
+   that makes the socketpair block properly?
+
+Answer with: the recommended next move (implement differently / revert
+permanently / a specific different architecture), the single biggest
+assumption to re-examine, and what evidence would change your mind.
