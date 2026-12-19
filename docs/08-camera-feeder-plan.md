@@ -247,3 +247,75 @@ the platform pushes). Questions:
 Answer with: the recommended next move (implement differently / revert
 permanently / a specific different architecture), the single biggest
 assumption to re-examine, and what evidence would change your mind.
+
+---
+
+## Oracle review #2 (2026-12-19, after the revert)
+
+The oracle endorsed stopping this architecture but NOT the requirement,
+and NOT a permanent revert. It re-diagnosed two of the three failures
+from the code and proposed a concrete replacement architecture.
+
+### Re-diagnosed failures
+
+1. **The EAGAIN spin is not a Node bug.** Once Node touches
+   `process.stdout` on a pipe/socket, libuv sets fd 1 O_NONBLOCK —
+   `fs.writeSync` then returns EAGAIN instead of blocking, and the old
+   catch busy-waited 100 ms at 100% CPU. The feeder must never use fd 1
+   through Node at all.
+2. **"Node doesn't auto-pipe" was likely a misdiagnosis.** In the
+   supervisor, `stdio[camFd] = feederProc.stdout` + the pump writing into
+   `encoderProc.stdio[camFd]` meant the pump was writing back into the
+   feeder's own stdout — the encoder never received the bytes. That
+   matches the observed fps 0 exactly. Unverified; a 10-line check would
+   confirm.
+3. **The rawvideo ratchet (failure 2) is inherent to the respawn shape:**
+   the kernel pipe retains unread partial bytes across encoder respawns,
+   so every new encoder starts misaligned — alignment never self-heals.
+   A ratchet, not a one-off.
+
+### Revised architecture (recommended): named FIFO, per encoder generation
+
+- Encoder input becomes a FILE path instead of `pipe:<fd>`:
+  `-f rawvideo -i /run/aspasia/cam-<gen>.fifo` — no stdio pump, no IPC
+  data path, no fd 1 through Node at all.
+- The feeder `mkfifo`s a fresh path per encoder generation and opens it
+  `fs.openSync(path, 'r+')` (O_RDWR on Linux: the feeder keeps a writer
+  and a reader alive so ffmpeg never sees EOF). Writes via `writeSync`
+  on that fd — no O_NONBLOCK problem.
+- Feeder writes only complete frames. The camera's stdout stays a normal
+  Node pipe (which the feeder reads itself, as it already does).
+- On encoder restart the supervisor sends {cmd: 'new-gen', path}; the
+  feeder closes the old fd and opens the new FIFO. The new encoder starts
+  with an empty pipe, so no stale partial frame.
+- Orientation: the feeder restarts rpicam-vid internally (unchanged).
+  Hold/black-frame logic unchanged. Logging to stderr only.
+- The supervisor's pump, `stdio[camFd]` wiring and the camera-exit
+  cascade removal all become unnecessary — delete them.
+
+This resolves open questions 1 (a different data path: named FIFO) and
+4 (the spin is avoided by not using the stdio socket). Question 2
+(WebRTC preview) is out of scope; question 3 is settled by the owner's
+requirement (mid-stream switching stands).
+
+### What would change the oracle's mind
+
+- A 20-line Node spike on the Pi: the feeder writes synthetic frames
+  (a 4-byte frame index in each frame's first bytes) into a FIFO at
+  30 fps with absolute-deadline pacing, ffmpeg encodes from
+  `-i <fifo>`, and ffmpeg is killed and respawned 10 times over 60 s.
+  If frame indices stay contiguous after each respawn and the feeder's
+  CPU stays idle → go ahead with the FIFO architecture.
+- If ffmpeg's rawvideo FIFO reader shows the same "Immediate exit
+  requested" cycle → the problem is ffmpeg input handling, not the
+  pipe → revert permanently and keep the next-start orientation.
+- If a stdio-pump check shows the encoder DID receive bytes → the
+  pump diagnosis was wrong, but the O_NONBLOCK finding still stands
+  for the feeder side.
+
+### Approved next step (pending owner go-ahead)
+
+A standalone spike under /tmp/fifo-spike/ (no production touch):
+mkfifo + a Node writer (index-tagged synthetic frames, absolute-deadline
+pacing) + ffmpeg killed/respawned 10× over 60 s + a contiguity check.
+Production keeps the next-start orientation fallback until it passes.
